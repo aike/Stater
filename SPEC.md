@@ -1,0 +1,640 @@
+# Stater 言語仕様書 (v0.1 Draft)
+
+## 0. 概要
+
+Stater は、ジェネラティブ音楽のライブコーディングのために設計されたステート指向プログラミング言語である。
+
+- **ライブコーディング**: プログラムを実行し音楽を鳴らしたまま、ソースコードを編集・保存すると、コンパイルやプロセス再起動なしに変更が反映される。
+- **ステート指向**: プログラムの中心概念は「ステート (state)」である。ステートとは、ある音の組み合わせ（複数の音源・パターン）が繰り返し鳴り続ける状態を指す。ステートには一意な名前を付ける。
+- **単一のグローバル状態機械**: 曲全体が 1 つの有限状態機械としてモデル化される。ある時点でアクティブなステートは（クロスフェード中を除き）常に 1 つであり、そのステートが持つドラム・ベース・リードなどの「レーン (lane)」が同時に鳴ることで 1 つの音楽的テクスチャを構成する。ステートは条件を満たすと他のステートへ遷移する。
+- **遷移の柔軟性**: 遷移はステート内に宣言的条件として記述するのがデフォルトの挙動だが、ライブコーディング中に明示的なコマンドを実行して上書き・強制発火することもできる。
+- **サウンドエンジン内蔵**: オシレーター・フィルター・EG (エンベロープジェネレーター)・FX・WAV サンプル再生 (ワンショット / ループ) を標準搭載する。
+
+本書は Stater 言語の構文・意味論・標準ライブラリを定義する。実装 (Rust) はこの仕様に基づいて別途行う。
+
+---
+
+## 1. 設計思想
+
+1. **状態こそが音楽の単位である。** 「今どんな音が鳴っているか」を、命令の履歴ではなく「現在どのステートにいるか」として捉える。これにより、ライブコーディング中の再入や巻き戻し（＝あるステートへの回帰）が自然にモデル化できる。
+2. **宣言的な遷移条件と、演奏者によるリアルタイム介入の両立。** 通常は各ステートに書かれた条件（ループ回数・経過時間・確率など）に従って音楽が自律的に展開していく。しかし演奏者はライブコーディング中いつでもコマンドを書いて遷移を強制でき、これが次回のリロードまで一時的な指示として作用する。
+3. **クリックノイズのない編集。** ライブコーディングの本質は「聞きながら書き換える」ことにある。数値パラメータの微調整は即座に（かつ滑らかに）反映され、構造的な変更（レーンの追加削除、パターンの変更など）はループの境界で切り替わることで、リズムの破綻やノイズを避ける。
+4. **宣言と実行の分離。** ソースファイルは基本的に「今この瞬間どうなっているべきか」を記述する宣言の集合である。一方で「今すぐこれを実行せよ」という一度きりの指示（ライブコマンド）は `!` によって明示的に区別する。
+5. **小さく組み合わせ可能な信号グラフ。** オシレーター・フィルター・EG・FX はすべて「ユニットジェネレーター」であり、パイプ演算子 `|>` で自由に接続してシグナルグラフを構築する。
+
+---
+
+## 2. コアコンセプト
+
+### 2.1 State (ステート)
+
+ステートは一意な名前を持つ音楽的な「状態」であり、以下を含む：
+
+- `tempo`（省略可、グローバル既定値を上書き）
+- `loop_bars`（このステートの 1 ループが何小節か。遷移の量子化やループ回数のカウントに使う）
+- 1 つ以上の `lane`（同時に鳴る音のパート）
+- 0 個以上の `on` 節（自動遷移の宣言的条件）
+
+```stater
+state intro {
+    tempo: 120
+    loop_bars: 4
+
+    lane pad {
+        osc.saw(freq: 220, detune: 0.1)
+            |> filter.lowpass(cutoff: 900, q: 0.3)
+            |> gain(0.3)
+            |> out
+    }
+
+    on loop_count >= 4 => goto(build)
+}
+```
+
+### 2.2 Lane (レーン)
+
+レーンはステート内の 1 つの音のパートである。2 種類のレーンがある：
+
+- **連続モード**: 常時鳴り続ける信号グラフ（ドローン、パッドなど）。レーン本体が直接シグナルグラフのパイプラインになる。
+- **トリガーモード**: `pattern` によって駆動されるステップシーケンス。各アクティブなステップごとに `voice` ブロックの信号グラフが 1 回トリガーされる（パーカッション、ベースラインなど）。
+
+```stater
+lane kick {
+    pattern: euclidean(4, 16)
+    rate: 1/16
+    voice {
+        osc.sine(freq: 60)
+            |> eg.perc(decay: 0.15)
+            |> gain(0.9)
+            |> out
+    }
+}
+```
+
+### 2.3 Transition (遷移)
+
+遷移は Stater の中核機能であり、できるだけシンプルに書けることを最優先する。遷移を起こす方法は次の 2 つの関数のみである。第 2 引数は省略可能で、省略時は言語が定めるデフォルト値が使われる。
+
+| 関数 | 意味 | 第2引数 | デフォルト |
+|---|---|---|---|
+| `goto(state)` / `goto(state, timing)` | ハードスイッチ | `timing`: `loop_end` \| `bar` \| `immediate` | `loop_end` |
+| `fadeto(state)` / `fadeto(state, time)` | クロスフェード | `time`: 時間リテラル（例: `4bars`, `2s`） | `4bars` |
+
+```stater
+goto(drop)                 // 次のループの終わりでハードスイッチ（デフォルト）
+goto(drop, bar)             // 次の小節の頭でハードスイッチ
+goto(drop, immediate)       // 即座にハードスイッチ
+fadeto(drop)                 // 次の小節の頭から4小節かけてクロスフェード（デフォルト）
+fadeto(drop, 8bars)          // 次の小節の頭から8小節かけてクロスフェード
+```
+
+- **`goto`（ハードスイッチ）**: `timing` で指定したタイミングで、旧ステートは新しいノートのトリガーを止め、鳴っている音は自然にリリースして消える（ハードカットしない）。新ステートは同タイミングでフレッシュなインスタンスとして開始する。
+- **`fadeto`（クロスフェード）**: 次の小節の頭で自動的にクロスフェードを開始し（開始タイミングは固定で調整不可）、`time` で指定した時間をかけて旧ステートの音量が下がり、新ステートの音量が上がる（等パワークロスフェード）。フェード中は両方のステートが独立したトランスポート（テンポ・ループ位置）で並行して鳴る。フェード完了後、旧ステートのインスタンスは破棄される。
+
+### 2.4 タイムモデル
+
+- グローバル既定 `tempo`（BPM）をファイル冒頭で宣言できる。各ステートは `tempo` を上書きできる。
+- 拍子は 4/4 固定とする（v1 スコープ、将来拡張で可変拍子を検討）。
+- `loop_bars` がそのステートの 1 ループの長さを小節数で定義する。`loop_count` はステートに入ってから何回ループを完了したかを表す（0-indexed）。
+- レーン内の `pattern` はそれ自体の長さ（ステップ数 × `rate`）を持ち、`loop_bars` に対して短ければ繰り返され、長ければループ境界で打ち切られる。
+
+### 2.5 ライブコマンド
+
+宣言（`state` 定義など）とは別に、「今すぐ実行する一度きりの指示」を `!` 文で書く。ファイル中のトップレベルにのみ書ける。
+
+```stater
+! fadeto(build, 8bars)
+```
+
+セマンティクスは §7.3 で定義する。
+
+---
+
+## 3. 字句構造
+
+### 3.1 コメント
+
+```stater
+// 行コメント
+/* ブロック
+   コメント */
+```
+
+### 3.2 識別子・キーワード
+
+識別子: `[a-zA-Z_][a-zA-Z0-9_]*`
+
+予約語:
+
+```
+state lane pattern voice bus fn let entry tempo loop_bars
+on goto fadeto loop_end bar immediate
+send out master true false and or not import
+```
+
+### 3.3 リテラル
+
+| 種類 | 例 | 説明 |
+|---|---|---|
+| 整数 | `4`, `16` | |
+| 浮動小数 | `0.3`, `120.0` | |
+| 時間 | `4bars`, `2beats`, `500ms`, `1.5s`, `8steps` | 数値 + 単位。遷移の量子化やタイミング指定に使う |
+| 分数（レート） | `1/16`, `1/8`, `1/4` | `pattern` の `rate` に使う。1小節に対する比率 |
+| ピッチ | `c4`, `eb3`, `fs2`, `a4` | 音名 + オクターブ。`#`/`s`=シャープ、`b`=フラット |
+| MIDI ノート | `n60`, `n67` | MIDI ノート番号直接指定 |
+| 文字列 | `"samples/kick.wav"` | サンプルファイルパスなどに使用 |
+| 真偽値 | `true`, `false` | |
+| レスト / ミュート | `~` | パターン中の休符 |
+| ヒット | `x` | パターン中の（ピッチを持たない）トリガー |
+
+### 3.4 演算子
+
+| 演算子 | 意味 |
+|---|---|
+| `\|>` | パイプ接続（信号グラフ / パターン変換） |
+| `=>` | 遷移アクション（`on 条件 => goto(...)`） |
+| `:` | キー: 値 |
+| `==` `!=` `>` `<` `>=` `<=` | 比較 |
+| `and` `or` `not` | 論理演算 |
+| `+` `-` `*` `/` | 算術演算（パラメータ式に使用可） |
+| `.` | メンバアクセス（例: `note.hz`） |
+
+---
+
+## 4. プログラム構造
+
+Stater ファイルはトップレベル宣言の並びである。
+
+```ebnf
+program        := top_level_item*
+
+top_level_item := tempo_decl
+                 | entry_decl
+                 | state_decl
+                 | bus_decl
+                 | fn_decl
+                 | let_decl
+                 | live_command
+
+tempo_decl     := "tempo" ":" number
+entry_decl     := "entry" ":" identifier
+let_decl       := "let" identifier "=" expr
+live_command   := "!" statement
+```
+
+### 4.1 `entry` 宣言
+
+エンジン起動時に最初にアクティブになるステートを指定する。省略時はファイル中最初に定義された `state` が使われる。`entry` はライブリロード時には「初回起動時のみ」有効で、リロードのたびに再度そのステートへ強制的に戻すものではない（それをしたい場合は §7.3 のライブコマンド `! goto(...)` を使う）。
+
+```stater
+entry: intro
+```
+
+### 4.2 `let` 宣言（グローバル定数）
+
+```stater
+let base_freq = 55
+let scale = [0, 2, 3, 5, 7, 8, 10]  // マイナースケールの度数（将来のパターン関数で使用）
+```
+
+### 4.3 `fn` 宣言（再利用可能な信号グラフ / パターン断片）
+
+信号グラフの一部やパターンをパラメータ化した関数として定義し、複数のレーンから再利用できる。
+
+```stater
+fn pluck(freq, decay) {
+    osc.triangle(freq: freq)
+        |> eg.perc(decay: decay)
+}
+
+lane arp {
+    pattern: seq(c4, e4, g4, c5)
+    rate: 1/16
+    voice {
+        pluck(freq: note.hz, decay: 0.1)
+            |> gain(0.5)
+            |> out
+    }
+}
+```
+
+`fn` はステートメントの並びを持つ純粋な信号グラフ断片であり、副作用（外部状態の変更）は持たない。
+
+### 4.4 `bus` 宣言（共有 FX センド）
+
+複数のレーンから送り込める共有エフェクトバスを定義する。
+
+```stater
+bus reverb {
+    fx.reverb(size: 0.8, damp: 0.4, mix: 1.0)
+        |> out
+}
+
+lane pad {
+    osc.saw(freq: 220)
+        |> gain(0.3)
+        |> send(reverb, 0.4)
+        |> out
+}
+```
+
+`bus` はグローバルに定義され、どのステートのどのレーンからでも `send(バス名, 送り量)` で参照できる。ステートが切り替わってもバス自体（とその中の FX の内部状態、例えばリバーブのテール）は破棄されない。
+
+---
+
+## 5. State 定義
+
+```ebnf
+state_decl   := "state" identifier "{" state_body "}"
+state_body   := (tempo_stmt | loop_bars_stmt | lane_decl | on_clause)*
+
+tempo_stmt      := "tempo" ":" number
+loop_bars_stmt  := "loop_bars" ":" integer
+```
+
+### 5.1 レーン宣言
+
+```ebnf
+lane_decl     := "lane" identifier "{" lane_body "}"
+lane_body     := continuous_graph | triggered_body
+
+continuous_graph := pipeline
+
+triggered_body := pattern_stmt rate_stmt voice_block
+pattern_stmt    := "pattern" ":" pattern_expr
+rate_stmt       := "rate" ":" rate_literal
+voice_block     := "voice" "{" pipeline "}"
+
+pipeline        := node_expr ("|>" node_expr)*
+node_expr       := identifier ("." identifier)? "(" arg_list? ")"
+arg_list        := arg ("," arg)*
+arg             := identifier ":" expr
+```
+
+#### 5.1.1 連続モードの例
+
+```stater
+lane drone {
+    osc.sine(freq: 55)
+        |> filter.lowpass(cutoff: lfo.sine(rate: 1/8, min: 200, max: 1200))
+        |> gain(0.25)
+        |> out
+}
+```
+
+#### 5.1.2 トリガーモードの例
+
+```stater
+lane bass {
+    pattern: seq(c2, c2, eb2, ~, f2, ~, g2, ~)
+    rate: 1/8
+    voice {
+        osc.saw(freq: note.hz)
+            |> filter.lowpass(cutoff: 800, q: 0.6)
+            |> eg.adsr(a: 0.005, d: 0.08, s: 0.4, r: 0.1)
+            |> gain(0.6)
+            |> out
+    }
+}
+```
+
+`voice` ブロック内では、暗黙変数 `note`（ピッチが乗ったステップの場合。`note.hz`, `note.midi` でアクセス）および `vel`（ヒット/確率パターンで振幅を持つ場合。0.0〜1.0）が参照できる。休符 (`~`) のステップでは `voice` はトリガーされない。
+
+### 5.2 パターン式
+
+```ebnf
+pattern_expr := "seq" "(" pattern_token ("," pattern_token)* ")"
+              | "euclidean" "(" int "," int ("," int)? ")"   // hits, steps, rotate
+              | "choice" "(" pattern_token ("," pattern_token)* ")"
+              | "prob" "(" number "," pattern_expr ")"
+
+pattern_token := pitch | midi_note | "x" | "~" | number
+```
+
+| 関数 | 説明 |
+|---|---|
+| `seq(a, b, c, ...)` | トークンを順番に並べたパターン |
+| `euclidean(hits, steps, rotate?)` | ビェルシュコフ／euclidean リズム。`hits` 個のヒットを `steps` ステップに均等分散する（`x`/`~` の 2 値パターンを生成）。 |
+| `choice(a, b, c, ...)` | 各ステップでランダムに 1 つ選択 |
+| `prob(p, pattern)` | 内側のパターンの各ヒットを確率 `p` で間引く |
+
+### 5.3 サンプル再生
+
+`sample(...)` はユニットジェネレーターの一種で、`voice` 内でも連続モードのレーン内でも使える。
+
+```ebnf
+sample_node := "sample" "(" string ("," sample_arg)* ")"
+sample_arg  := "mode" ":" ("oneshot" | "loop")
+             | "sync" ":" bool
+             | "gain" ":" expr
+             | "rate" ":" expr
+```
+
+```stater
+// ワンショット（パーカッション用）
+lane clap {
+    pattern: seq(~, ~, x, ~, ~, ~, x, ~)
+    rate: 1/8
+    voice {
+        sample("samples/claps/clap01.wav", mode: oneshot, gain: 0.8)
+            |> out
+    }
+}
+
+// ループ再生（テンポ同期）
+lane texture {
+    sample("samples/loops/pad_texture.wav", mode: loop, sync: true, gain: 0.5)
+        |> filter.lowpass(cutoff: 3000)
+        |> out
+}
+```
+
+- `mode: oneshot` はトリガーされるたびにサンプルを最初から 1 回再生する（発音中に再トリガーされた場合は多重発音、ポリフォニー数の上限はエンジン実装依存）。
+- `mode: loop` はサンプルをループ再生する。`sync: true` の場合、サンプルの長さを現在のステートの `loop_bars` の長さに合わせて再生速度を補正し、ループの先頭をステートのループ境界に同期させる。`sync: false`（既定）の場合、サンプル本来の速度で自由に（トランスポートと非同期に）ループする。
+
+### 5.4 `on` 節（宣言的な自動遷移）
+
+```ebnf
+on_clause      := "on" condition "=>" transition_call
+transition_call := "goto" "(" identifier ("," timing_literal)? ")"
+                  | "fadeto" "(" identifier ("," time_literal)? ")"
+timing_literal := "loop_end" | "bar" | "immediate"
+
+condition  := expr  // loop_count, elapsed, bar, beat, random() などを含む論理式
+```
+
+利用可能な組み込み変数・関数（`on` 条件内でのみ有効）:
+
+| 名前 | 型 | 説明 |
+|---|---|---|
+| `loop_count` | int | このステートに入ってから完了したループ回数 |
+| `elapsed` | time | このステートがアクティブになってからの経過時間 |
+| `bar` | int | 現在のループ内の小節番号（0-indexed） |
+| `random()` | float | 0.0〜1.0 の一様乱数（評価のたびに新しい値） |
+
+**評価タイミング**: `on` 節の条件は、各小節の先頭（bar boundary）で 1 回ずつ評価される。1 小節内で複数の `on` 節が真になった場合はソースコード上で先に書かれたものが優先される。一度遷移が発火すると、そのステートの残りの `on` 節はそのループでは再評価されない。
+
+```stater
+state build {
+    tempo: 120
+    loop_bars: 8
+
+    lane arp {
+        pattern: euclidean(11, 16)
+        rate: 1/16
+        voice {
+            osc.square(freq: c4.hz)
+                |> eg.perc(decay: 0.08)
+                |> out
+        }
+    }
+
+    on loop_count >= 2 and random() < 0.5 => goto(drop)
+    on elapsed >= 60s => fadeto(drop, 4bars)
+}
+```
+
+---
+
+## 6. 式とパラメータ
+
+信号グラフのノード引数 (`arg`) には、リテラルだけでなく他のユニットジェネレーター呼び出し（モジュレーションソース）や算術式を渡せる。
+
+```stater
+osc.saw(freq: 220 * 1.5)
+filter.lowpass(cutoff: lfo.sine(rate: 1/4, min: 400, max: 2000))
+gain(base_gain * 0.5)
+```
+
+`lfo.*` はオーディオレートではなくコントロールレートで動作する組み込みモジュレーションソースで、他のノードのパラメータ位置にインラインで渡せる。
+
+---
+
+## 7. 遷移とライブコーディングの意味論
+
+### 7.1 `goto` / `fadeto` の解決
+
+- **`goto(state)` / `goto(state, timing)`**: `timing`（既定 `loop_end`。他に `bar`, `immediate`）で指定したタイミングで、旧ステートは新規ノート・サンプルのトリガーを止める。すでに鳴っている音は EG のリリースやサンプルの自然な終端まで鳴り続けてよい（ハードカットしない）。同タイミングで新ステートのフレッシュなインスタンス（`loop_count = 0` から開始）が始まる。`timing: immediate` は待たずに、条件が真になった次のオーディオブロックで即座に遷移する。
+- **`fadeto(state)` / `fadeto(state, time)`**: 次の小節の頭で自動的にクロスフェードを開始し（開始タイミングは常に固定で、`goto` のような `timing` 引数は存在しない）、`time`（既定 `4bars`）の時間をかけてクロスフェードする。旧インスタンスは等パワーカーブでゲインが 1→0、新インスタンス（`loop_count = 0` から開始）はゲインが 0→1 になる。`time` が経過すると旧インスタンスは完全に停止・破棄される。
+
+### 7.2 ホットリロード時の差分適用ルール
+
+ファイルが保存され再パースされたとき、エンジンは新しい AST と現在動作中の状態を比較し、以下のルールで反映する：
+
+1. **非アクティブなステートの再定義**: 即座に定義を置き換える。次にそのステートへ遷移したときから新しい定義が使われる。
+2. **アクティブなステートの再定義**:
+   - **連続パラメータの変更**（信号グラフの構造は変わらず、数値リテラル引数のみが変化した場合。例: `cutoff: 800` → `cutoff: 1200`）は即座に反映され、クリックノイズを避けるため既定 30ms の自動ランプで補間される。
+   - **構造的な変更**（レーンの追加・削除、ノード種別の変更、`pattern` の変更、`rate` の変更、`tempo` / `loop_bars` の変更）は、そのステートの現在のループが終わる境界 (`loop_end`) まで保留され、そこでアトミックに切り替わる。それまでは編集前のグラフが変更なく鳴り続ける。
+   - **`on` 節の追加・削除・条件変更**は、次の小節境界 (`bar`) で反映される（音声そのものには影響しないため、遷移判定のみ新しいロジックに切り替わる）。
+3. **パースエラー・型エラー**: リロード全体を棄却し、直前まで有効だった動作中のプログラムをそのまま鳴らし続ける。エラー内容はログ / 標準エラー出力に通知される（エディタ連携での可視化は実装時に検討）。
+
+### 7.3 ライブコマンド (`!` 文)
+
+トップレベルの `!` で始まる文は「今すぐ 1 回だけ実行される指示」であり、宣言ではない。
+
+```stater
+! fadeto(build, 8bars)
+```
+
+**同一性と再実行の抑制**: 各ライブコマンド文は「ファイル中の位置＋内容のハッシュ」によって識別される。
+
+- 新規に追加された（またはその位置の内容が変化した）ライブコマンドは、リロード時に 1 回だけ実行される。
+- 前回のリロードから内容が変わっていないライブコマンドは再実行されない（ファイルの無関係な箇所を編集して保存しても、既存のライブコマンドが暴発しない）。
+- ライブコマンドが削除された場合、その実行が「取り消される」ことはない（副作用は既に発生済みとして扱う）。
+
+ライブコマンドは `goto(...)` / `fadeto(...)` の他、将来的にステートのパラメータを一時的に上書きする用途にも拡張できる（v1 スコープ外、§10 参照）。
+
+`on` 節による自律遷移とライブコマンドが競合した場合、ライブコマンドが常に優先される（直近に発火した遷移が有効になる。既に遷移処理／クロスフェードが進行中の場合、新しい `goto`/`fadeto` はその処理を打ち切って上書きする）。
+
+---
+
+## 8. 標準ライブラリ
+
+### 8.1 オシレーター
+
+| ノード | パラメータ | 説明 |
+|---|---|---|
+| `osc.sine(freq, phase?, detune?)` | freq: Hz\|Pitch | サイン波 |
+| `osc.saw(freq, detune?)` | | ノコギリ波 |
+| `osc.square(freq, pulse_width?, detune?)` | pulse_width: 0.0-1.0 既定0.5 | 矩形波 |
+| `osc.triangle(freq, detune?)` | | 三角波 |
+| `osc.noise(kind?)` | kind: "white" \| "pink" 既定"white" | ノイズ |
+
+### 8.2 フィルター
+
+| ノード | パラメータ |
+|---|---|
+| `filter.lowpass(cutoff, q?)` | q 既定 0.707 |
+| `filter.highpass(cutoff, q?)` | |
+| `filter.bandpass(cutoff, q?)` | |
+| `filter.notch(cutoff, q?)` | |
+
+### 8.3 エンベロープジェネレーター (EG)
+
+| ノード | パラメータ | 説明 |
+|---|---|---|
+| `eg.adsr(a, d, s, r)` | a/d/r: 秒, s: 0.0-1.0 | 標準 ADSR |
+| `eg.ar(a, r)` | 秒 | アタック・リリースのみ |
+| `eg.perc(decay)` | 秒 | パーカッシブ（インスタントアタック＋減衰のみ） |
+
+### 8.4 エフェクト (FX)
+
+| ノード | パラメータ |
+|---|---|
+| `fx.reverb(size, damp, mix)` | size/damp/mix: 0.0-1.0 |
+| `fx.delay(time, feedback, mix)` | time: 秒 or `1/8` 等の拍単位, feedback/mix: 0.0-1.0 |
+| `fx.distortion(drive)` | drive: 0.0-1.0 |
+| `fx.chorus(rate, depth, mix)` | rate: Hz, depth/mix: 0.0-1.0 |
+| `fx.bitcrush(bits, downsample)` | bits: 1-16, downsample: 整数間引き率 |
+
+### 8.5 モジュレーションソース
+
+| ノード | パラメータ |
+|---|---|
+| `lfo.sine(rate, min, max)` | rate: Hz or `1/4` 等 |
+| `lfo.tri(rate, min, max)` | |
+| `lfo.square(rate, min, max)` | |
+
+### 8.6 ユーティリティ
+
+| ノード | 説明 |
+|---|---|
+| `gain(amount)` | 振幅倍率 |
+| `pan(position)` | -1.0(左) 〜 1.0(右) |
+| `send(bus_name, amount)` | 指定バスへ並行して送出（信号は `out` にもそのまま流れ続ける） |
+| `out` | マスターバスへの終端。レーン/パイプラインの終点として必須 |
+
+### 8.7 サンプル
+
+| ノード | 説明 |
+|---|---|
+| `sample(path, mode, sync?, gain?, rate?)` | §5.3 参照 |
+
+---
+
+## 9. 完全な例
+
+```stater
+tempo: 124
+entry: intro
+
+bus reverb {
+    fx.reverb(size: 0.85, damp: 0.5, mix: 1.0)
+        |> out
+}
+
+fn pluck(freq, decay) {
+    osc.triangle(freq: freq)
+        |> eg.perc(decay: decay)
+}
+
+state intro {
+    loop_bars: 4
+
+    lane pad {
+        osc.saw(freq: 110, detune: 0.08)
+            |> filter.lowpass(cutoff: lfo.sine(rate: 1/8, min: 300, max: 900))
+            |> gain(0.25)
+            |> send(reverb, 0.4)
+            |> out
+    }
+
+    on loop_count >= 4 => goto(build)
+}
+
+state build {
+    loop_bars: 8
+
+    lane pad {
+        osc.saw(freq: 110, detune: 0.08)
+            |> filter.lowpass(cutoff: lfo.sine(rate: 1/8, min: 300, max: 900))
+            |> gain(0.25)
+            |> send(reverb, 0.4)
+            |> out
+    }
+
+    lane arp {
+        pattern: euclidean(11, 16)
+        rate: 1/16
+        voice {
+            pluck(freq: e4.hz, decay: 0.08)
+                |> gain(0.4)
+                |> send(reverb, 0.2)
+                |> out
+        }
+    }
+
+    on loop_count >= 2 => fadeto(drop, 2bars)
+}
+
+state drop {
+    loop_bars: 8
+
+    lane kick {
+        pattern: euclidean(4, 16)
+        rate: 1/16
+        voice {
+            osc.sine(freq: 55)
+                |> eg.perc(decay: 0.2)
+                |> gain(0.9)
+                |> out
+        }
+    }
+
+    lane bass {
+        pattern: seq(e2, e2, g2, ~, a2, ~, b2, ~)
+        rate: 1/8
+        voice {
+            osc.saw(freq: note.hz)
+                |> filter.lowpass(cutoff: 700, q: 0.6)
+                |> eg.adsr(a: 0.005, d: 0.08, s: 0.4, r: 0.1)
+                |> gain(0.6)
+                |> out
+        }
+    }
+
+    lane clap {
+        pattern: seq(~, ~, x, ~, ~, ~, x, ~)
+        rate: 1/8
+        voice {
+            sample("samples/claps/clap01.wav", mode: oneshot, gain: 0.8)
+                |> out
+        }
+    }
+
+    on loop_count >= 8 and random() < 0.3 => fadeto(intro, 8bars)
+}
+
+! fadeto(build, 4bars)
+```
+
+---
+
+## 10. 将来検討事項（v1 スコープ外）
+
+以下は v1 では扱わず、将来のバージョンで検討する：
+
+- MIDI / OSC 入力によるライブコマンドやパラメータ変調のトリガー
+- 可変拍子（4/4 固定からの拡張）
+- サンプルスライシング（`sample(... , start:, end:)`）、タイムストレッチ／ピッチシフトの詳細制御
+- 複数ファイルへの分割と `import`
+- 同名レーンをまたいだクロスフェード時の「同一レーンは継続、差分のみフェード」という最適化（現状はステート全体を並行実行して等パワーミックスする単純なモデル）
+- ライブコマンドによるステートパラメータの一時的上書き（例: `! set(build.tempo, 130)`）
+- エディタ連携（保存時のエラー表示、現在アクティブなステートのハイライトなど）
+
+---
+
+## 11. 用語集
+
+| 用語 | 説明 |
+|---|---|
+| ステート (state) | 一意な名前を持つ、繰り返し鳴り続ける音の組み合わせ |
+| レーン (lane) | ステート内の 1 つの音のパート（連続 or トリガー駆動） |
+| ボイス (voice) | トリガーモードのレーンで、パターンの各ヒットごとにインスタンス化される信号グラフ |
+| バス (bus) | 複数レーンから送出できる共有 FX 経路 |
+| 遷移 (transition) | あるステートから別のステートへ切り替わること |
+| `goto` | ハードスイッチによる遷移。第2引数 `timing`（既定 `loop_end`）で切り替えタイミングを指定 |
+| `fadeto` | クロスフェードによる遷移。第2引数 `time`（既定 `4bars`）でフェード時間を指定 |
+| クロスフェード | `fadeto` により、新旧ステートを一定時間並行して鳴らし、音量を入れ替える遷移方式 |
+| ライブコマンド | `!` で始まる、リロード時に一度だけ実行される命令的な文 |
+| 量子化 | 遷移やホットリロードの反映タイミングをループ・小節などの境界に合わせること |

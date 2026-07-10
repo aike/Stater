@@ -1,0 +1,91 @@
+tempo: 124
+entry: intro
+
+bus reverb {
+    fx.reverb(size: 0.85, damp: 0.5, mix: 1.0)
+        |> out
+}
+
+fn pluck(freq, decay) {
+    osc.triangle(freq: freq)
+        |> eg.perc(decay: decay)
+}
+
+state intro {
+    loop_bars: 4
+
+    lane pad {
+        osc.saw(freq: 110, detune: 0.08)
+            |> filter.lowpass(cutoff: lfo.sine(rate: 1/8, min: 300, max: 900))
+            |> gain(0.25)
+            |> send(reverb, 0.4)
+            |> out
+    }
+
+    on loop_count >= 4 => goto(build)
+}
+
+state build {
+    loop_bars: 8
+
+    lane pad {
+        osc.saw(freq: 110, detune: 0.08)
+            |> filter.lowpass(cutoff: lfo.sine(rate: 1/8, min: 300, max: 900))
+            |> gain(0.25)
+            |> send(reverb, 0.4)
+            |> out
+    }
+
+    lane arp {
+        pattern: euclidean(11, 16)
+        rate: 1/16
+        voice {
+            pluck(freq: e4.hz, decay: 0.08)
+                |> gain(0.4)
+                |> send(reverb, 0.2)
+                |> out
+        }
+    }
+
+    on loop_count >= 2 => fadeto(drop, 2bars)
+}
+
+state drop {
+    loop_bars: 8
+
+    lane kick {
+        pattern: euclidean(4, 16)
+        rate: 1/16
+        voice {
+            osc.sine(freq: 55)
+                |> eg.perc(decay: 0.2)
+                |> gain(0.9)
+                |> out
+        }
+    }
+
+    lane bass {
+        pattern: seq(e2, e2, g2, ~, a2, ~, b2, ~)
+        rate: 1/8
+        voice {
+            osc.saw(freq: note.hz)
+                |> filter.lowpass(cutoff: 700, q: 0.6)
+                |> eg.adsr(a: 0.005, d: 0.08, s: 0.4, r: 0.1)
+                |> gain(0.6)
+                |> out
+        }
+    }
+
+    lane clap {
+        pattern: seq(~, ~, x, ~, ~, ~, x, ~)
+        rate: 1/8
+        voice {
+            sample("samples/claps/clap01.wav", mode: oneshot, gain: 0.8)
+                |> out
+        }
+    }
+
+    on loop_count >= 8 and random() < 0.3 => fadeto(intro, 8bars)
+}
+
+! fadeto(build, 4bars)
