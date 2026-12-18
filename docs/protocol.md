@@ -277,6 +277,7 @@
 - エディタは ID で対応付けて表示を更新する（位置は含まないので、版の変換は不要）。
 - Stater の場合：再生中のステートが `live`、それ以外のステートは `idle`。`fn`・`let`・`bus`・`tempo`・`entry` は、評価済みなら `live`。レーン（子ブロック）は、ミュート中またはソロで聞こえないとき `muted`、それ以外は親に従う。
 - 拡張：`"solo": "intro.pad" | null` を付け、現在ソロ中のブロックを知らせる。
+- 拡張：`"next": { "blockId": "drop", "atBeat": 64 } | null` を付け、予約中の遷移（切り替わる先と、切り替わる見込みの通算拍）を知らせる。予約が変わったとき（予約された、実行された、取り消された）にも `block/state` を送る。Stater では `goto`・`fadeto`・`on` 節・`block/play` による遷移が対象。
 
 ---
 
@@ -289,12 +290,16 @@
 | `block/mute` | `blockId`, `muted: bool`, `quantize?` | ミュート／ミュート解除。テキストは変更しない |
 | `block/solo` | `blockId \| null`, `quantize?` | ソロ（null で解除） |
 | `block/stop` | `blockId`, `fade?: 秒` | そのブロックを停止して idle にする |
+| `block/play`（拡張） | `blockId`, `quantize?` | そのブロックを鳴らす。どう切り替えるかは言語が決める。`capabilities.play` が true のときだけ使う |
 | `transport/hush` | `fade?: 秒`（既定 0.05） | 全停止（短いフェード付き） |
 | `transport/panic` | なし | 即時に全停止し、ディレイやリバーブの残響も切る |
 | `transport/set` | `tempo?: bpm`, `playing?: bool` | テンポ変更・再生／停止 |
 
 - ミュートとソロの状態はエンジン側のセッション状態であり、テキストには保存しない。保存したい場合は、言語側の構文で書く。
 - `block/mute` と `block/solo` の応答の後、エンジンは §6.4 の `block/state` を送る。
+- **Stater の `block/play`**（実装済み）：ステートのブロックだけを受け付け、`goto(ステート, bar)`（次の小節で切り替え）として実行する。一度も評価していないステートはエラーになる。
+- 拡張 Block の `mixer: true`：ミキサーのトラック（ミュートでき、レベルメーターを持つ）。Stater ではレーンとバス。バスは `block/mute` を受け付けるが、`block/solo` は受け付けない（レーンのソロ中も、ソロのレーンのセンドが聞こえるよう、バスは止めない）。
+- 拡張 `capabilities.blockLabels`：`{ "player": "state", "child": "lane" }` のように、エディタの表示に使う見出しを知らせる（言語の用語をエディタに持ち込まないため）。
 - エディタのキー割り当て：カーソルのあるブロック（入れ子なら最も内側）で `⌘M` ミュート、`⌘⇧M` ソロ、`⌘.` hush、`⌘⇧.` panic。
 - **Stater の場合**（実装済み）：ミュートとソロの単位はレーン（子ブロック）。`quantize` は無視し、すぐに 20ms のフェードで切り替える。ミュートしたレーンの `send` も止める（バスの残響は鳴り続ける）。ソロ中は、ソロのレーン以外がすべて聞こえない。ステートの遷移やレーンの作り直しの後も、ミュートの状態は ID で引き継ぐ。`block/stop` と `transport/set` は未実装。
 
@@ -447,6 +452,15 @@ osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(
 
 `engineTime` はエンジンの単調増加時計（秒）、`beat` はその時点の拍位置。
 
+- **Stater の場合**（一部実装済み）：小節が変わったとき、ステートが変わったとき、接続したときに送る（1 秒ごとの送信と `engineTime` は未実装）。拡張として次を付ける。停止中は `{ "type": "transport", "playing": false }`。
+
+```jsonc
+{ "type": "transport", "playing": true, "tempo": 124, "beat": 37.0, "beatsPerBar": 4,
+  "state": "build",        // 再生中のステートのブロック ID
+  "loopCount": 3,          // 言語の loop_count（完了したループの回数）
+  "bar": 1, "loopBars": 4 } // ループ内の小節（0 から）と、ループの小節数
+```
+
 ### 10.2 時刻差の推定
 
 ```jsonc
@@ -486,6 +500,9 @@ osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(
 ```
 
 `master` という ID は、エンジン全体の出力として予約する。
+
+- **トラックのメーター（拡張、実装済み）**：Stater は、ミキサーのトラック（`mixer: true` のブロック。レーンとバス）ごとに、ブロック ID と同じ ID の `level` メーターを `analyze` の `meters` で報告する。`placement` は `"track"`（本文には描かず、ヘッダなどのトラック表示に付ける）。`master` も報告する。
+- Stater エンジンは `rate` を無視し、約 30Hz で送る。値はフェーダー（ミュート）の後。鳴っていないトラックは 0 を送る。
 
 ### 11.3 バイナリフレーム
 
@@ -622,7 +639,7 @@ osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(
 |---|---|---|
 | L1（**実装済み**） | §3 接続、§13 ハンドシェイク、§5 analyze、§6 eval／applied、§9 診断とログ、§7 hush と panic | WebSocket のアダプタ、版の管理と位置変換、ブロックのガター表示 |
 | L2（**実装済み**） | §8 コントロール（ID 規則を含む）、§7 ミュートとソロ | コメント注釈の解析を廃止し、エンジンの報告で描画する。範囲マーカーで ID を保持する |
-| L3 | §10 時計、§11 メーター | 購読管理、バイナリの受信、メーターの描画 |
+| L3（一部実装済み） | §10 時計、§11 メーター | 購読管理、バイナリの受信、メーターの描画 |
 | L4 | §12 ハイライト・補完・ホバー・インライン値 | 時刻を合わせた描画、補完 UI |
 
 エンジンは、L1 だけ実装すれば最低限つながる。

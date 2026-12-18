@@ -47,9 +47,12 @@ Nothing plays at first. `⌘↵` evaluates the block under the cursor (a `state`
 | `⌘⇧↵` | evaluate the whole document |
 | `⌘L` | live command field (`fadeto(build, 8bars)` etc.; `↑` `↓` history, `Esc` back) |
 | `⌘M` / `⌘⇧M` | mute / solo the lane at the cursor (20 ms fade) |
+| `⌘1`–`⌘9` | switch to the n-th state at the next bar (same as ⌘-clicking it in the header) |
 | `⌘.` / `⌘⇧.` | hush / panic (also cuts reverb tails) |
 
 Knobs: write `knob(value, min..max, exp)` wherever a number goes (e.g. `cutoff: knob(800, 100..5000, exp)`). Evaluate once, then turning the knob changes the sound immediately and writes the value back into the text. For rhythms, `pattern: beat("x.x. x.xX")` shows a TR-606-style row of step buttons (click: on/off, Shift+click: accent). See `docs/language.md` §6.1 and `examples/knobs.stater`.
+
+The header lists the states (with any pending transition and the bars left until it), tempo, bar within the loop, `loop_count` and a master meter, plus the lanes of the playing state and the buses, each with a level meter (M / S buttons mute / solo).
 
 Syntax errors are underlined while you type. The bar on the left shows each block's state (green: applied,
 blinking yellow: waiting for the loop end, red: error, grey: muted lane, striped: edited since it was evaluated).

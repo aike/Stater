@@ -288,3 +288,227 @@ body {
 .lc-beat-step:hover {
   outline: 1px solid #8cc8ff;
 }
+
+/* ---- ヘッダ：ステートとレーンの一覧 ---- */
+#statebar {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid #2c313a;
+  font: 12px/1.4 -apple-system, sans-serif;
+  color: var(--fg);
+  user-select: none;
+}
+
+.sb-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.sb-label {
+  width: 44px;
+  flex: none;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.sb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid #3a3f4b;
+  border-radius: 10px;
+  background: #23272e;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+button.sb-chip:hover,
+.sb-lane-name:hover {
+  border-color: var(--accent);
+}
+
+.sb-chip.sb-live {
+  border-color: #98c379;
+  background: rgba(152, 195, 121, 0.18);
+  color: #c8e6b3;
+}
+
+.sb-chip.sb-pending {
+  border-color: #e5c07b;
+  animation: lc-blink 0.6s ease-in-out infinite alternate;
+}
+
+.sb-chip.sb-error {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.sb-chip.sb-muted {
+  opacity: 0.5;
+}
+
+.sb-chip.sb-unevaluated {
+  opacity: 0.45;
+  font-style: italic;
+}
+
+/* 評価後に変更あり：右上の点 */
+.sb-chip.sb-modified::after {
+  content: "\2022";
+  margin-left: 4px;
+  color: #e5c07b;
+}
+
+/* 予約中の遷移先 */
+.sb-chip.sb-next {
+  border-style: dashed;
+  border-color: #e5c07b;
+}
+
+.sb-note.sb-next-label {
+  color: #e5c07b;
+  font-size: 12px;
+}
+
+.sb-note {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.sb-lane {
+  padding: 1px 3px 1px 8px;
+  cursor: default;
+}
+
+.sb-lane-name {
+  padding: 0 4px 0 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sb-toggle {
+  width: 17px;
+  height: 15px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: #3a3f4b;
+  color: var(--muted);
+  font: 600 9px/15px -apple-system, sans-serif;
+  cursor: pointer;
+}
+
+.sb-toggle:hover {
+  color: var(--fg);
+}
+
+.sb-toggle.on {
+  background: #e5c07b;
+  color: #1e2127;
+}
+
+/* トラックのレベルメーター（-48〜0 dBFS。帯は RMS、細い線はピーク） */
+.sb-meter {
+  position: relative;
+  display: inline-block;
+  width: 34px;
+  height: 5px;
+  margin: 0 4px 0 2px;
+  border-radius: 2px;
+  background: #1a1d22;
+  overflow: hidden;
+}
+
+.sb-meter-rms {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  background: linear-gradient(90deg, #98c379 0%, #98c379 70%, #e5c07b 88%, var(--error) 100%);
+  background-size: 34px 100%;
+  transition: width 40ms linear;
+}
+
+.sb-meter-peak {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: var(--fg);
+}
+
+.sb-meter.clip {
+  box-shadow: 0 0 0 1px var(--error);
+}
+
+.sb-sep {
+  margin: 0 2px 0 8px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.sb-chip.sb-bus {
+  border-style: solid;
+  border-color: #4b4f63;
+}
+
+/* 右端：loop_count */
+.sb-position {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 14px;
+  margin-left: auto;
+  padding-left: 12px;
+  flex: none;
+}
+
+.sb-pos-label {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.sb-pos-value {
+  min-width: 2ch;
+  font: 600 15px/1 ui-monospace, Menlo, monospace;
+  color: var(--fg);
+  text-align: right;
+}
+
+.sb-field {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.sb-bar .sb-pos-value {
+  min-width: 3ch;
+}
+
+/* 全体のメーター（トラックより長め） */
+.sb-meter.sb-meter-master {
+  width: 80px;
+  height: 7px;
+  margin: 0 0 0 4px;
+  align-self: center;
+  background-size: 80px 100%;
+}
+
+.sb-meter-master .sb-meter-rms {
+  background-size: 80px 100%;
+}

@@ -5,7 +5,7 @@
 //! `EngineEvent` を受け取って `eval/applied` と `block/state` を通知する。
 
 use stater_core::dsp::util_nodes::ControlValue;
-use stater_core::lang::ast::parse_beat_steps;
+use stater_core::lang::ast::{parse_beat_steps, Timing, TransitionCall};
 use std::collections::{HashMap, HashSet};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -17,7 +17,6 @@ use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::{Message, WebSocket};
 
 use lcp::{code, BlockKind, BlockState, ClientMessage, DiagSource, Diagnostic, EvalTarget, Incoming, Range, Severity};
-use stater_core::lang::ast::TransitionCall;
 use stater_core::lang::outline::ItemKind;
 use stater_core::lang::parser::parse_command;
 use stater_core::runtime::{EngineEvent, EvalOutcome};
@@ -124,10 +123,19 @@ pub fn spawn(port: u16, cmd_tx: Sender<AudioCmd>, ev_rx: Receiver<EngineEvent>, 
                         break;
                     }
                 }
+                for frame in server.take_frames() {
+                    if drop_client || ws.send(Message::binary(frame)).is_err() {
+                        drop_client = true;
+                        break;
+                    }
+                }
                 if drop_client {
                     log("stater: editor disconnected");
                     client = None;
+                    server.streams.clear();
                 }
+            } else {
+                server.take_frames();
             }
 
             if !busy {
@@ -181,6 +189,15 @@ struct Server {
     /// ミュート中のレーンとソロ中のレーン（エンジンと同じ内容。状態の表示用）
     muted: HashSet<String>,
     solo: Option<String>,
+    /// 予約中の遷移（ステート名と、切り替わる見込みの通算拍）
+    next: Option<(String, f64)>,
+    /// 最後の再生位置（接続したエディタに最初に送る）
+    position: Option<stater_core::runtime::Position>,
+    /// メーターの購読：streamId → メーター ID（= トラックのブロック ID か `master`）
+    streams: HashMap<u16, String>,
+    next_stream: u16,
+    /// 送信待ちのバイナリフレーム（§11.3）
+    frames: Vec<Vec<u8>>,
 }
 
 impl Server {
@@ -199,6 +216,11 @@ impl Server {
             active: None,
             muted: HashSet::new(),
             solo: None,
+            next: None,
+            position: None,
+            streams: HashMap::new(),
+            next_stream: 1,
+            frames: Vec::new(),
         }
     }
 
@@ -231,15 +253,21 @@ impl Server {
                         "positionEncoding": "utf-8",
                         "capabilities": {
                             "analyze": true, "blocks": true, "controls": true, "controlFeedback": false,
-                            "meters": [], "highlights": false, "completion": false, "hover": false, "inlineValues": false,
+                            "meters": ["level"], "highlights": false, "completion": false, "hover": false, "inlineValues": false,
                             // 反映のタイミングは言語の規則で決まる（再生中のステートの構造変更はループの終わり、on 節は小節頭）
                             "quantize": [],
-                            "commands": true, "mute": true
+                            "commands": true, "mute": true,
+                            // 拡張：レーンとバスのレベルメーター（placement "track"）と、loop_count などの位置（transport）
+                            "transport": true,
+                            // 拡張：block/play と、ヘッダに出す見出し（Stater の用語）
+                            "play": true,
+                            "blockLabels": { "player": "state", "child": "lane" }
                         },
                         "session": { "id": self.session_id }
                     }),
                 )];
                 out.push(self.block_state_notification());
+                out.push(self.transport_json(self.position.as_ref()));
                 out
             }
             ClientMessage::DocAnalyze { id, doc_version, text, path } => {
@@ -252,7 +280,7 @@ impl Server {
                         "docVersion": doc_version,
                         "blocks": self.blocks_json(),
                         "controls": self.controls_json(None),
-                        "meters": [],
+                        "meters": self.meters_json(),
                         "diagnostics": diagnostics,
                     }),
                 )]
@@ -268,6 +296,44 @@ impl Server {
                 match rx.recv_timeout(REPLY_TIMEOUT) {
                     Ok(Ok(msg)) => vec![lcp::ok(id, json!({ "message": msg }))],
                     Ok(Err(msg)) => vec![lcp::err(id, code::COMMAND_FAILED, msg, json!({}))],
+                    Err(_) => vec![lcp::err(id, code::INTERNAL, "audio thread did not respond", json!({}))],
+                }
+            }
+            ClientMessage::StreamSubscribe { id, meter_ids, .. } => {
+                let streams: Vec<Value> = meter_ids
+                    .into_iter()
+                    .map(|m| {
+                        let sid = self.next_stream;
+                        self.next_stream = self.next_stream.wrapping_add(1).max(1);
+                        self.streams.insert(sid, m.clone());
+                        json!({ "meterId": m, "streamId": sid })
+                    })
+                    .collect();
+                vec![lcp::ok(id, json!({ "streams": streams }))]
+            }
+            ClientMessage::StreamUnsubscribe { stream_ids } => {
+                for s in stream_ids {
+                    self.streams.remove(&s);
+                }
+                vec![]
+            }
+            // Stater では、ステートへ次の小節で切り替える（goto(x, bar)）
+            ClientMessage::BlockPlay { id, block_id, .. } => {
+                let Some(b) = self.analysis.block(&block_id) else {
+                    return vec![lcp::err(id, code::UNKNOWN_BLOCK, format!("unknown block '{}'", block_id), json!({}))];
+                };
+                let (ItemKind::State, Some(name)) = (b.kind, b.name.clone()) else {
+                    return vec![lcp::err(id, code::COMMAND_FAILED, format!("'{}' is not a state", block_id), json!({}))];
+                };
+                let call = TransitionCall::Goto { state: name, timing: Timing::Bar };
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                let _ = self.cmd_tx.send(AudioCmd::Exec { call, reply: tx });
+                match rx.recv_timeout(REPLY_TIMEOUT) {
+                    Ok(Ok(msg)) => vec![lcp::ok(id, json!({ "message": msg })), self.block_state_notification()],
+                    Ok(Err(msg)) => {
+                        let hint = if msg.starts_with("unknown state") { " (evaluate it first)" } else { "" };
+                        vec![lcp::err(id, code::COMMAND_FAILED, format!("{}{}", msg, hint), json!({}))]
+                    }
                     Err(_) => vec![lcp::err(id, code::INTERNAL, "audio thread did not respond", json!({}))],
                 }
             }
@@ -310,15 +376,15 @@ impl Server {
                 vec![]
             }
             ClientMessage::BlockMute { id, block_id, muted, .. } => {
-                if !self.is_lane(&block_id) {
-                    return vec![lcp::err(id, code::UNKNOWN_BLOCK, format!("'{}' is not a lane (mute works per lane)", block_id), json!({}))];
-                }
+                let Some(engine_id) = self.track_engine_id(&block_id) else {
+                    return vec![lcp::err(id, code::UNKNOWN_BLOCK, format!("'{}' is not a lane or bus (mute works per track)", block_id), json!({}))];
+                };
                 if muted {
                     self.muted.insert(block_id.clone());
                 } else {
                     self.muted.remove(&block_id);
                 }
-                let _ = self.cmd_tx.send(AudioCmd::Mute { lane: block_id, muted });
+                let _ = self.cmd_tx.send(AudioCmd::Mute { lane: engine_id, muted });
                 vec![lcp::ok(id, json!({})), self.block_state_notification()]
             }
             ClientMessage::BlockSolo { id, block_id, .. } => {
@@ -475,12 +541,41 @@ impl Server {
                 };
                 vec![log_msg("info", msg), self.block_state_notification()]
             }
+            EngineEvent::NextChanged { next } => {
+                self.next = next;
+                vec![self.block_state_notification()]
+            }
+            EngineEvent::Position(pos) => {
+                self.position = pos;
+                vec![self.transport_json(self.position.as_ref())]
+            }
+            EngineEvent::Meters { time, levels } => {
+                if self.streams.is_empty() {
+                    return vec![];
+                }
+                let levels: HashMap<String, [f32; 4]> = levels.into_iter().collect();
+                let mut frames = Vec::new();
+                for (sid, meter) in &self.streams {
+                    let key = match meter.as_str() {
+                        "master" => Some("master".to_string()),
+                        m => self.track_engine_id(m),
+                    };
+                    // 鳴っていないトラック（再生中でないステートのレーンなど）は 0 を送る
+                    let v = key.and_then(|k| levels.get(&k).copied()).unwrap_or([0.0; 4]);
+                    frames.push(lcp::stream_frame(*sid, time, &v));
+                }
+                self.frames.extend(frames);
+                vec![]
+            }
         }
     }
 
     fn block_state(&self, b: &session::Block) -> BlockState {
         if self.failed.contains(&b.id) {
             return BlockState::Error;
+        }
+        if b.kind == ItemKind::Bus && self.muted.contains(&b.id) && self.session.is_committed(&b.id) {
+            return BlockState::Muted;
         }
         if self.pending.values().any(|p| p.block_ids.contains(&b.id)) {
             return BlockState::Pending;
@@ -501,6 +596,58 @@ impl Server {
                 }
             }
         }
+    }
+
+    pub fn take_frames(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.frames)
+    }
+
+    /// ミキサーのトラック（レーンかバス）のブロック ID を、エンジンの ID に直す
+    fn track_engine_id(&self, block_id: &str) -> Option<String> {
+        if self.is_lane(block_id) {
+            return Some(block_id.to_string());
+        }
+        let b = self.analysis.block(block_id)?;
+        match (b.kind, &b.name) {
+            (ItemKind::Bus, Some(name)) => Some(stater_core::runtime::bus_mute_id(name)),
+            _ => None,
+        }
+    }
+
+    /// §10.1 の transport。拡張として、再生中のステートのブロック ID、`loopCount`、ループ内の小節を付ける
+    fn transport_json(&self, pos: Option<&stater_core::runtime::Position>) -> Value {
+        match pos {
+            Some(p) => {
+                let state = self
+                    .analysis
+                    .blocks
+                    .iter()
+                    .find(|b| b.kind == ItemKind::State && b.name.as_deref() == Some(p.state.as_str()))
+                    .map(|b| b.id.clone())
+                    .unwrap_or_else(|| p.state.clone());
+                json!({
+                    "type": "transport", "playing": true, "tempo": p.tempo, "beat": p.beat, "beatsPerBar": 4,
+                    "state": state, "loopCount": p.loop_count, "bar": p.bar, "loopBars": p.loop_bars,
+                })
+            }
+            None => json!({ "type": "transport", "playing": false }),
+        }
+    }
+
+    /// §11.1：トラック（レーンとバス）ごとのレベルメーターと、全体の `master`
+    fn meters_json(&self) -> Vec<lcp::Meter> {
+        let mut out = vec![lcp::Meter { id: "master".into(), block_id: None, kind: "level".into(), range: None, placement: "track".into(), channels: 2 }];
+        for b in self.blocks_json().into_iter().filter(|b| b.mixer) {
+            out.push(lcp::Meter {
+                id: b.id.clone(),
+                block_id: Some(b.id),
+                kind: "level".into(),
+                range: Some(b.range),
+                placement: "track".into(),
+                channels: 2,
+            });
+        }
+        out
     }
 
     fn is_lane(&self, id: &str) -> bool {
@@ -538,6 +685,7 @@ impl Server {
                 },
                 state: self.block_state(b),
                 parent: None,
+                mixer: b.kind == ItemKind::Bus,
             });
             for l in &b.lanes {
                 out.push(lcp::Block {
@@ -547,6 +695,7 @@ impl Server {
                     kind: BlockKind::Player,
                     state: self.lane_state(b, l),
                     parent: Some(b.id.clone()),
+                    mixer: true,
                 });
             }
         }
@@ -588,7 +737,18 @@ impl Server {
     /// 拡張（protocol.md §6.4）：ブロックの状態が変わったときの通知
     fn block_state_notification(&self) -> Value {
         let blocks: Vec<Value> = self.blocks_json().into_iter().map(|b| json!({ "id": b.id, "state": b.state })).collect();
-        json!({ "type": "block/state", "docVersion": self.doc_version, "blocks": blocks, "solo": self.solo })
+        // 拡張：予約中の遷移。ステート名をブロック ID に直す
+        let next = self.next.as_ref().map(|(name, at_beat)| {
+            let id = self
+                .analysis
+                .blocks
+                .iter()
+                .find(|b| b.kind == ItemKind::State && b.name.as_deref() == Some(name))
+                .map(|b| b.id.clone())
+                .unwrap_or_else(|| name.clone());
+            json!({ "blockId": id, "atBeat": at_beat })
+        });
+        json!({ "type": "block/state", "docVersion": self.doc_version, "blocks": blocks, "solo": self.solo, "next": next })
     }
 
     /// `sample("...")` のファイルがなければ警告を作る。探し方はエンジン（`BuildCtx::load_sample`）と同じで、

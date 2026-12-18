@@ -1,0 +1,220 @@
+import type { EditorState } from "@codemirror/state";
+import { barsUntil } from "./position";
+import { type BlockView, blocksField, childrenOf, isEvaluated, playersOf, sessionInfoField, topTracksOf } from "./blocks";
+
+/**
+ * ヘッダ：ステート（再生用のトップレベルのブロック）の一覧と、再生中のステートのレーン（子ブロック）の一覧。
+ * 中身はすべてエンジンの報告（blocks / block/state）から作る。エディタは言語を解析しない。
+ */
+export interface StateBarActions {
+  /** カーソルをブロックへ移す */
+  jump(b: BlockView): void;
+  /** ブロックを鳴らす（block/play） */
+  play(b: BlockView): void;
+  mute(lane: BlockView): void;
+  solo(lane: BlockView): void;
+  isMuted(id: string): boolean;
+  /** 表示中のトラックのメーターを購読する */
+  subscribeMeters(ids: string[]): void;
+}
+
+/** メーターの表示：dBFS の範囲 */
+const METER_FLOOR_DB = -48;
+
+function toMeterFraction(amp: number): number {
+  if (amp <= 0) return 0;
+  const db = 20 * Math.log10(amp);
+  return Math.max(0, Math.min(1, (db - METER_FLOOR_DB) / -METER_FLOOR_DB));
+}
+
+/** トラック 1 本のメーター。ピークは保持して少しずつ下げる */
+class TrackMeter {
+  readonly el: HTMLElement;
+  private rms: HTMLElement;
+  private peak: HTMLElement;
+  private peakValue = 0;
+  private peakAt = 0;
+
+  constructor(extraClass = "") {
+    this.el = document.createElement("span");
+    this.el.className = `sb-meter ${extraClass}`.trim();
+    this.rms = document.createElement("span");
+    this.rms.className = "sb-meter-rms";
+    this.peak = document.createElement("span");
+    this.peak.className = "sb-meter-peak";
+    this.el.append(this.rms, this.peak);
+  }
+
+  set(data: Float32Array) {
+    const rms = Math.max(data[0] ?? 0, data[2] ?? 0);
+    const peak = Math.max(data[1] ?? 0, data[3] ?? 0);
+    const now = performance.now();
+    // ピークホールド：0.8 秒保持してから、1 秒で 24dB ほど下げる
+    const held = this.peakValue * (now - this.peakAt > 800 ? Math.pow(10, -24 / 20 / 30) : 1);
+    if (peak >= held) {
+      this.peakValue = peak;
+      this.peakAt = now;
+    } else {
+      this.peakValue = held;
+    }
+    this.rms.style.width = `${toMeterFraction(rms) * 100}%`;
+    this.peak.style.left = `${toMeterFraction(this.peakValue) * 100}%`;
+    this.el.classList.toggle("clip", peak >= 0.999);
+  }
+}
+
+export class StateBar {
+  private lastKey = "";
+  private meters = new Map<string, TrackMeter>();
+
+  constructor(
+    private readonly el: HTMLElement,
+    private readonly actions: StateBarActions,
+  ) {}
+
+  update(state: EditorState) {
+    const info = state.field(sessionInfoField);
+    const v = state.field(blocksField);
+    const players = playersOf(state);
+    const live = players.filter((b) => b.state === "live");
+    const lanes = live.flatMap((p) => childrenOf(state, p.id).map((l) => ({ l, p })));
+    // バスもミキサーのトラックとしてレーンの後ろに並べる
+    const buses = topTracksOf(state);
+    // 変化がなければ DOM を作り直さない（入力のたびに呼ばれる）
+    const key = JSON.stringify([
+      info,
+      players.map((b) => [b.id, b.name, b.state, v.modified.has(b.id), isEvaluated(state, b.id)]),
+      lanes.map(({ l }) => [l.id, l.name, l.state, this.actions.isMuted(l.id)]),
+      buses.map((b) => [b.id, b.name, b.state, this.actions.isMuted(b.id)]),
+    ]);
+    if (key === this.lastKey) return;
+    this.lastKey = key;
+
+    const row = (label: string) => {
+      const r = document.createElement("div");
+      r.className = "sb-row";
+      const h = document.createElement("span");
+      h.className = "sb-label";
+      h.textContent = label.toUpperCase();
+      r.appendChild(h);
+      return r;
+    };
+
+    // 1 行目：ステート
+    const top = row(info.labels.player);
+    players.forEach((b, i) => {
+      const chip = document.createElement("button");
+      chip.className = `sb-chip sb-${b.state}`;
+      if (v.modified.has(b.id)) chip.classList.add("sb-modified");
+      if (!isEvaluated(state, b.id)) chip.classList.add("sb-unevaluated");
+      if (info.next?.blockId === b.id) chip.classList.add("sb-next");
+      chip.textContent = b.name ?? b.id;
+      const key = i < 9 ? `⌘${i + 1}` : "";
+      chip.title =
+        `${b.id}${v.modified.has(b.id) ? "（評価後に変更あり）" : ""}${isEvaluated(state, b.id) ? "" : "（未評価）"}\n` +
+        `クリック: カーソルを移動 / ⌘+クリック${key ? `・${key}` : ""}: 次の小節でこのステートへ`;
+      chip.addEventListener("click", (e) => (e.metaKey || e.ctrlKey ? this.actions.play(b) : this.actions.jump(b)));
+      top.appendChild(chip);
+    });
+    if (!players.length) top.appendChild(note("（なし）"));
+    const pos = info.position;
+    if (info.next) {
+      const target = players.find((b) => b.id === info.next!.blockId);
+      const n = note(`→ ${target?.name ?? info.next.blockId}${remaining(info.next.atBeat, pos)}`);
+      n.classList.add("sb-next-label");
+      n.title = `予約中の遷移（通算 ${info.next.atBeat.toFixed(1)} 拍目に切り替わる見込み）`;
+      top.appendChild(n);
+    }
+
+    // 右端：テンポ、ループ内の小節、loop_count、全体のメーター
+    const right = document.createElement("span");
+    right.className = "sb-position";
+    const field = (label: string, value: string, title: string, cls = "") => {
+      const f = document.createElement("span");
+      f.className = `sb-field ${cls}`.trim();
+      f.title = title;
+      const l = document.createElement("span");
+      l.className = "sb-pos-label";
+      l.textContent = label;
+      const v = document.createElement("span");
+      v.className = "sb-pos-value";
+      v.textContent = value;
+      f.append(l, v);
+      right.appendChild(f);
+    };
+    field("♩", pos ? formatTempo(pos.tempo) : "–", "テンポ（BPM）");
+    field("bar", pos ? `${pos.bar + 1}/${pos.loopBars}` : "–", "ループ内の小節 / ループの小節数（loop_bars）", "sb-bar");
+    field("loop_count", pos ? String(pos.loopCount) : "–", `${pos?.state ?? ""}：完了したループの回数（loop_count）`);
+    const master = this.meters.get("master") ?? new TrackMeter("sb-meter-master");
+    master.el.title = "全体の出力（master）";
+    right.appendChild(master.el);
+    top.appendChild(right);
+
+    // 2 行目：ミキサーのトラック。再生中のステートのレーン（クロスフェード中などで複数あれば、ステート名を添える）と、バス
+    const bottom = row(info.labels.child);
+    const meters = new Map<string, TrackMeter>([["master", master]]);
+    const track = (b: BlockView, label: string, soloable: boolean, kindClass: string) => {
+      const chip = document.createElement("span");
+      chip.className = `sb-chip sb-lane ${kindClass} sb-${b.state}`;
+      const name = document.createElement("button");
+      name.className = "sb-lane-name";
+      name.textContent = label;
+      name.title = `${b.id}\nクリック: カーソルを移動`;
+      name.addEventListener("click", () => this.actions.jump(b));
+      const meter = this.meters.get(b.id) ?? new TrackMeter();
+      meters.set(b.id, meter);
+      const m = document.createElement("button");
+      m.className = "sb-toggle";
+      m.textContent = "M";
+      m.title = "ミュート（⌘M）";
+      m.classList.toggle("on", this.actions.isMuted(b.id));
+      m.addEventListener("click", () => this.actions.mute(b));
+      chip.append(name, meter.el, m);
+      if (soloable) {
+        const s = document.createElement("button");
+        s.className = "sb-toggle";
+        s.textContent = "S";
+        s.title = "ソロ（⌘⇧M）";
+        s.classList.toggle("on", info.solo === b.id);
+        s.addEventListener("click", () => this.actions.solo(b));
+        chip.appendChild(s);
+      }
+      bottom.appendChild(chip);
+    };
+    for (const { l, p } of lanes) track(l, live.length > 1 ? `${p.name}.${l.name}` : (l.name ?? l.id), true, "");
+    if (!lanes.length) bottom.appendChild(note(live.length ? "（なし）" : "停止中"));
+    if (buses.length) {
+      const sep = document.createElement("span");
+      sep.className = "sb-sep";
+      sep.textContent = "BUS";
+      bottom.appendChild(sep);
+      for (const b of buses) track(b, b.name ?? b.id, false, "sb-bus");
+    }
+    this.meters = meters;
+    this.actions.subscribeMeters([...meters.keys()]);
+
+    this.el.replaceChildren(top, bottom);
+  }
+
+  /** エンジンからのメーターの値（DOM を作り直さず、幅だけ変える） */
+  setLevel(id: string, data: Float32Array) {
+    this.meters.get(id)?.set(data);
+  }
+}
+
+function note(text: string) {
+  const s = document.createElement("span");
+  s.className = "sb-note";
+  s.textContent = text;
+  return s;
+}
+
+function formatTempo(t: number): string {
+  return Number.isInteger(t) ? String(t) : t.toFixed(1);
+}
+
+function remaining(atBeat: number, pos: { beat: number; beatsPerBar: number } | null): string {
+  const n = barsUntil(atBeat, pos);
+  if (n === null) return "";
+  return n <= 1 ? "（次の小節）" : `（あと ${n} 小節）`;
+}

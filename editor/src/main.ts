@@ -1,4 +1,6 @@
-import type { EditorView } from "@codemirror/view";
+import { StateBar } from "./statebar";
+import { playersOf } from "./blocks";
+import { EditorView } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -83,6 +85,7 @@ const engine = new LcpEngine({
     engineStatus.className = st.connected ? "ready" : "error";
   },
   flash,
+  onMeter: (id, data) => stateBar.setLevel(id, data),
 });
 
 function runEval(scope: EvalScope) {
@@ -161,10 +164,25 @@ const run = (fn: (v: EditorView) => unknown) => (v: EditorView) => {
   return true;
 };
 
+// ---- ヘッダ（ステートとレーンの一覧） ----
+
+const stateBar = new StateBar($("statebar"), {
+  jump: (b) => {
+    view.dispatch({ selection: { anchor: b.from }, effects: EditorView.scrollIntoView(b.from, { y: "start", yMargin: 40 }) });
+    view.focus();
+  },
+  play: (b) => engine.play(b.id),
+  mute: (l) => engine.toggleMute(l),
+  solo: (l) => engine.toggleSolo(l),
+  isMuted: (id) => engine.isMuted(id),
+  subscribeMeters: (ids) => engine.setMeterSubscriptions(ids),
+});
+
 const view = createEditor({
   parent: $("editor"),
   doc: DEFAULT_DOC,
   onUpdate: (u) => {
+    stateBar.update(u.state);
     if (!u.docChanged) return;
     setDirty(true);
     engine.onUpdate(u);
@@ -181,6 +199,15 @@ const view = createEditor({
     { key: "Mod-l", run: run(() => commandLine.focus()), preventDefault: true },
     { key: "Mod-m", run: run(() => engine.toggleMute()), preventDefault: true },
     { key: "Mod-Shift-m", run: run(() => engine.toggleSolo()), preventDefault: true },
+    // ⌘1〜⌘9：n 番目のステートへ（次の小節で）
+    ...Array.from({ length: 9 }, (_, i) => ({
+      key: `Mod-${i + 1}`,
+      run: run((v) => {
+        const b = playersOf(v.state)[i];
+        if (b) engine.play(b.id);
+      }),
+      preventDefault: true,
+    })),
     { key: "Mod-s", run: run((v) => saveFile(v)), preventDefault: true },
     { key: "Mod-Shift-s", run: run((v) => saveFile(v, true)), preventDefault: true },
     { key: "Mod-o", run: run((v) => openFile(v)), preventDefault: true },
@@ -191,6 +218,7 @@ const view = createEditor({
 });
 view.focus();
 updateTitle();
+stateBar.update(view.state);
 
 const commandLine = setupCommandLine({
   input: $("cmd") as HTMLInputElement,

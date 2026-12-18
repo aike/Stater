@@ -12,7 +12,7 @@ import {
   setBlocks,
 } from "../blocks";
 import { type ControlMarker, type ControlView, type Gesture, clearControls, setControls, setMarkers } from "../widgets/knob";
-import { childBlockAt } from "../blocks";
+import { childBlockAt, setSessionInfo } from "../blocks";
 import { type Json, LcpClient } from "./lcp-client";
 import { DocVersions, type PositionEncoding, type Range } from "./positions";
 import type { LogMessage } from "./types";
@@ -36,6 +36,8 @@ export interface LcpEngineOptions {
   log: (m: LogMessage) => void;
   onStatus: (s: EngineStatus) => void;
   flash: (view: EditorView, ranges: Range[]) => void;
+  /** レベルメーターの値（§11.3 の level：[rms_l, peak_l, rms_r, peak_r]） */
+  onMeter?: (meterId: string, data: Float32Array) => void;
 }
 
 /** 診断の source に付ける接頭辞。lint の診断として持ち、編集に合わせて位置が動くようにする */
@@ -61,10 +63,18 @@ export class LcpEngine {
   private controlTimer: number | undefined;
   private lastControlSend = 0;
   private solo: string | null = null;
+  /** ミュート中のレーン（エンジンにも同じ状態がある。表示とトグルの判定用） */
+  private mutedIds = new Set<string>();
+  /** メーターの購読：meterId → streamId と、その逆引き */
+  private meterStreams = new Map<string, number>();
+  private streamMeters = new Map<number, string>();
+  /** 購読したいメーター（接続し直したら購読し直す） */
+  private wantedMeters: string[] = [];
 
   constructor(private readonly opts: LcpEngineOptions) {
     this.client = new LcpClient(opts.url, {
       onOpen: () => this.handshake(),
+      onBinary: (buf) => this.onFrame(buf),
       onClose: () => {
         opts.onStatus({ connected: false, label: `${this.engineName}: 切断（再接続中…）` });
         opts.log({ level: "error", text: "エンジンとの接続が切れました。再接続します" });
@@ -134,7 +144,7 @@ export class LcpEngine {
     for (const b of res.blocks ?? []) {
       const r = this.versions.rangeToCurrent(b.range, v, this.encoding);
       if (!r) continue;
-      blocks.push({ id: b.id, name: b.name ?? null, kind: b.kind, state: b.state, from: r.from, to: r.to, parent: b.parent ?? null });
+      blocks.push({ id: b.id, name: b.name ?? null, kind: b.kind, state: b.state, from: r.from, to: r.to, parent: b.parent ?? null, mixer: !!b.mixer });
     }
     const controls = this.convertControls(res.controls ?? [], v);
     const parse = this.convertDiagnostics(res.diagnostics ?? [], v, SRC_PARSE);
@@ -221,8 +231,16 @@ export class LcpEngine {
       const view = this.opts.view();
       view.dispatch({ effects: [clearBlocks.of(null), clearControls.of(null)] });
       this.solo = null;
+      this.mutedIds.clear();
     }
     this.sessionId = sid;
+    this.meterStreams.clear();
+    this.streamMeters.clear();
+    void this.syncMeters();
+    const labels = this.caps.blockLabels;
+    if (labels?.player && labels?.child) {
+      this.opts.view().dispatch({ effects: setSessionInfo.of({ labels: { player: labels.player, child: labels.child } }) });
+    }
     this.opts.onStatus({ connected: true, label: this.engineName });
     this.opts.log({ level: "info", text: `${this.engineName} に接続しました` });
     this.scheduleAnalyze(0);
@@ -353,29 +371,92 @@ export class LcpEngine {
     this.lastControlSend = performance.now();
   }
 
+  // ---- メーター（§11。画面に出ているものだけ購読する） ----
+
+  setMeterSubscriptions(ids: string[]) {
+    this.wantedMeters = ids;
+    void this.syncMeters();
+  }
+
+  private async syncMeters() {
+    if (!this.client.connected || !(this.caps.meters ?? []).includes("level")) return;
+    const want = new Set(this.wantedMeters);
+    const drop = [...this.meterStreams].filter(([m]) => !want.has(m));
+    if (drop.length) {
+      for (const [m, s] of drop) {
+        this.meterStreams.delete(m);
+        this.streamMeters.delete(s);
+      }
+      this.client.notify({ type: "stream/unsubscribe", streamIds: drop.map(([, s]) => s) });
+    }
+    const add = [...want].filter((m) => !this.meterStreams.has(m));
+    if (!add.length) return;
+    for (const m of add) this.meterStreams.set(m, -1); // 応答待ち（二重に購読しない）
+    const res: Json = await this.client.request({ type: "stream/subscribe", meterIds: add, rate: 30 }).catch(() => ({ ok: false }));
+    for (const s of res.ok ? (res.streams ?? []) : []) {
+      if (this.wantedMeters.includes(s.meterId)) {
+        this.meterStreams.set(s.meterId, s.streamId);
+        this.streamMeters.set(s.streamId, s.meterId);
+      } else {
+        this.client.notify({ type: "stream/unsubscribe", streamIds: [s.streamId] });
+      }
+    }
+    for (const m of add) if (this.meterStreams.get(m) === -1) this.meterStreams.delete(m);
+  }
+
+  private onFrame(buf: ArrayBuffer) {
+    if (buf.byteLength < 16) return;
+    const dv = new DataView(buf);
+    if (dv.getUint8(0) !== 1) return;
+    const meter = this.streamMeters.get(dv.getUint16(2, true));
+    const n = dv.getUint32(12, true);
+    if (!meter || buf.byteLength < 16 + n * 4) return;
+    const data = new Float32Array(n);
+    for (let i = 0; i < n; i++) data[i] = dv.getFloat32(16 + i * 4, true);
+    this.opts.onMeter?.(meter, data);
+  }
+
+  // ---- 再生（block/play。Stater ではステートへ次の小節で切り替える） ----
+
+  get canPlay(): boolean {
+    return this.client.connected && !!this.caps.play;
+  }
+
+  async play(blockId: string) {
+    if (!this.canPlay) return;
+    const res: Json = await this.client.request({ type: "block/play", blockId }).catch((e) => ({ ok: false, error: { message: String(e) } }));
+    if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? `${blockId} を再生できません` });
+    else if (res.message) this.opts.log({ level: "info", text: res.message });
+  }
+
   // ---- ミュートとソロ（§7。Stater ではレーン単位） ----
 
   private laneAtCursor(): BlockView | null {
     const view = this.opts.view();
-    const lane = childBlockAt(view.state, view.state.selection.main.head);
-    if (!lane) this.opts.log({ level: "error", text: "ミュートとソロはレーンの中で使います" });
+    const pos = view.state.selection.main.head;
+    // レーン（子ブロック）か、バス（トップレベルのトラック）
+    const lane = childBlockAt(view.state, pos) ?? blocksOf(view.state).find((b) => b.mixer && b.from <= pos && pos <= b.to) ?? null;
+    if (!lane) this.opts.log({ level: "error", text: "ミュートとソロはレーン（ミュートはバスも）の中で使います" });
     return lane;
   }
 
-  async toggleMute() {
-    if (!this.client.connected || !this.caps.mute) return;
-    const lane = this.laneAtCursor();
-    if (!lane) return;
+  async toggleMute(lane: BlockView | null = this.laneAtCursor()) {
+    if (!this.client.connected || !this.caps.mute || !lane) return;
     // ソロで聞こえないだけのレーンは、ミュートとしては扱わない
-    const muted = lane.state === "muted" && this.solo === null;
+    const muted = this.mutedIds.has(lane.id);
     const res = await this.client.request({ type: "block/mute", blockId: lane.id, muted: !muted }).catch((e) => ({ ok: false, error: { message: String(e) } }));
     if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? "ミュートできません" });
+    else if (muted) this.mutedIds.delete(lane.id);
+    else this.mutedIds.add(lane.id);
   }
 
-  async toggleSolo() {
-    if (!this.client.connected || !this.caps.mute) return;
-    const lane = this.laneAtCursor();
-    if (!lane) return;
+  /** ミュート中（ソロで聞こえないだけのものは含まない）の子ブロック */
+  isMuted(id: string): boolean {
+    return this.mutedIds.has(id);
+  }
+
+  async toggleSolo(lane: BlockView | null = this.laneAtCursor()) {
+    if (!this.client.connected || !this.caps.mute || !lane) return;
     const next = this.solo === lane.id ? null : lane.id;
     const res = await this.client.request({ type: "block/solo", blockId: next }).catch((e) => ({ ok: false, error: { message: String(e) } }));
     if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? "ソロにできません" });
@@ -391,9 +472,28 @@ export class LcpEngine {
         const states: Record<string, BlockView["state"]> = {};
         for (const b of m.blocks ?? []) states[b.id] = b.state;
         if ("solo" in m) this.solo = m.solo ?? null;
-        view.dispatch({ effects: setBlockStates.of(states) });
+        view.dispatch({
+          effects: [setBlockStates.of(states), setSessionInfo.of({ solo: this.solo, next: m.next ?? null })],
+        });
         break;
       }
+      case "transport":
+        view.dispatch({
+          effects: setSessionInfo.of({
+            position: m.playing && m.state !== undefined
+              ? {
+                  state: m.state,
+                  loopCount: m.loopCount ?? 0,
+                  bar: m.bar ?? 0,
+                  loopBars: m.loopBars ?? 1,
+                  tempo: m.tempo ?? 0,
+                  beat: m.beat ?? 0,
+                  beatsPerBar: m.beatsPerBar ?? 4,
+                }
+              : null,
+          }),
+        });
+        break;
       case "eval/applied":
         flashApplied(view, m.blockIds ?? []);
         break;

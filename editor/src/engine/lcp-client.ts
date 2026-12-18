@@ -6,6 +6,8 @@ export interface ClientHandlers {
   onOpen(): void;
   onClose(): void;
   onNotify(msg: Json): void;
+  /** §11.3 のバイナリフレーム */
+  onBinary?(data: ArrayBuffer): void;
 }
 
 /** 0.5 → 1 → 2 → 4 秒、以後 4 秒間隔（§3.1） */
@@ -43,8 +45,13 @@ export class LcpClient {
       this.attempt = 0;
       this.handlers.onOpen();
     };
+    ws.binaryType = "arraybuffer";
     ws.onmessage = (e) => {
-      if (typeof e.data !== "string") return; // バイナリフレームは L3
+      if (e.data instanceof ArrayBuffer) {
+        this.handlers.onBinary?.(e.data);
+        return;
+      }
+      if (typeof e.data !== "string") return;
       let msg: Json;
       try {
         msg = JSON.parse(e.data);

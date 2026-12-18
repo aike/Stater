@@ -12,6 +12,12 @@ fn run(engine: &mut Engine, seconds: f64) {
     }
 }
 
+
+/// 位置とメーター以外のイベント
+fn events(e: &mut Engine) -> Vec<EngineEvent> {
+    e.drain_events().into_iter().filter(|ev| !matches!(ev, EngineEvent::Position(_) | EngineEvent::Meters { .. })).collect()
+}
+
 #[test]
 fn idle_engine_starts_entry_on_first_eval() {
     let mut e = Engine::new_idle(PathBuf::from("."), SR);
@@ -20,23 +26,23 @@ fn idle_engine_starts_entry_on_first_eval() {
     assert!(out.applied_now);
     assert_eq!(out.started.as_deref(), Some("a"));
     assert_eq!(e.active_state_name(), Some("a"));
-    assert!(matches!(e.drain_events().as_slice(), [EngineEvent::ActiveChanged { state: Some(s), .. }] if s == "a"));
+    assert!(matches!(events(&mut e).as_slice(), [EngineEvent::ActiveChanged { state: Some(s), .. }] if s == "a"));
 }
 
 #[test]
 fn structural_change_waits_for_loop_end_and_reports_applied() {
     let mut e = Engine::new_idle(PathBuf::from("."), SR);
     e.apply_eval(&parse_source(SRC).unwrap(), 1, &[], &[]).unwrap();
-    e.drain_events();
+    events(&mut e);
     run(&mut e, 0.5); // 1 小節 = 2 秒（120bpm）のうち 0.5 秒
     let edited = SRC.replace("freq: 220", "freq: 440");
     let out = e.apply_eval(&parse_source(&edited).unwrap(), 7, &[], &[]).unwrap();
     assert!(!out.applied_now);
     assert!((out.at_beat - 4.0).abs() < 0.01, "at_beat = {}", out.at_beat);
     run(&mut e, 1.0);
-    assert!(e.drain_events().is_empty());
+    assert!(events(&mut e).is_empty());
     run(&mut e, 1.0);
-    let ev = e.drain_events();
+    let ev = events(&mut e);
     assert!(matches!(ev.as_slice(), [EngineEvent::Applied { ticket: 7, .. }]), "{ev:?}");
 }
 
@@ -61,7 +67,7 @@ fn invalid_program_is_rejected_without_changes() {
 fn command_and_hush() {
     let mut e = Engine::new_idle(PathBuf::from("."), SR);
     e.apply_eval(&parse_source(SRC).unwrap(), 1, &[], &[]).unwrap();
-    e.drain_events();
+    events(&mut e);
     assert!(e.exec_command(parse_command("goto(nope)").unwrap()).is_err());
     e.exec_command(parse_command("goto(b, immediate)").unwrap()).unwrap();
     run(&mut e, 0.01);
@@ -69,7 +75,7 @@ fn command_and_hush() {
     e.hush(0.05);
     run(&mut e, 0.1);
     assert!(e.active_state_name().is_none());
-    let ev = e.drain_events();
+    let ev = events(&mut e);
     assert!(matches!(ev.last(), Some(EngineEvent::ActiveChanged { state: None, .. })), "{ev:?}");
 }
 
@@ -187,4 +193,91 @@ fn beat_text_edit_same_length_is_immediate_length_change_waits_for_loop() {
     let a = analyze(&BEAT_SRC.replace("X...", "X.......").replace("rate: 1/4", "rate: 1/8"));
     let p = s.prepare(&a, &["a".into()]).unwrap();
     assert!(!e.apply_eval(&p.program, 3, &p.start_candidates, &p.control_values).unwrap().applied_now);
+}
+
+#[test]
+fn pending_transition_is_reported_until_it_fires() {
+    use stater_core::lang::ast::{Timing, TransitionCall};
+    use stater_core::runtime::EngineEvent;
+    let src = "tempo: 120\nstate a {\n loop_bars: 4\n lane p { osc.sine(freq: 220) |> gain(0) |> out }\n}\nstate b {\n loop_bars: 4\n lane p { osc.sine(freq: 220) |> gain(0) |> out }\n}\n";
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, src, 1);
+    let _ = peak(&mut e, 0.5); // 1 拍目の途中
+    e.drain_events();
+    e.exec_command(TransitionCall::Goto { state: "b".into(), timing: Timing::Bar }).unwrap();
+    let next = e.drain_events().into_iter().find_map(|ev| match ev {
+        EngineEvent::NextChanged { next } => Some(next),
+        _ => None,
+    });
+    let (state, at) = next.flatten().expect("NextChanged with a target");
+    assert_eq!(state, "b");
+    assert!((at - 4.0).abs() < 0.01, "next bar starts at beat 4, got {at}");
+    let _ = peak(&mut e, 2.0); // 次の小節を過ぎる
+    let evs = e.drain_events();
+    assert!(evs.iter().any(|ev| matches!(ev, EngineEvent::NextChanged { next: None })));
+    assert!(evs.iter().any(|ev| matches!(ev, EngineEvent::ActiveChanged { state: Some(s), .. } if s == "b")));
+}
+
+const BUS_SRC: &str = "tempo: 120\nbus verb {\n gain(1.0) |> out\n}\nstate a {\n loop_bars: 2\n lane p { osc.sine(freq: 220) |> gain(0.5) |> send(verb, 0.4) |> out }\n}\n";
+
+fn meters(e: &mut Engine) -> std::collections::HashMap<String, [f32; 4]> {
+    let mut out = std::collections::HashMap::new();
+    for ev in e.drain_events() {
+        if let stater_core::runtime::EngineEvent::Meters { levels, .. } = ev {
+            out.extend(levels);
+        }
+    }
+    out
+}
+
+/// drain_events をバッファごとに呼ぶホストのまねをして、最後のメーター値を返す
+fn run_host(e: &mut Engine, seconds: f64) -> std::collections::HashMap<String, [f32; 4]> {
+    let mut last = std::collections::HashMap::new();
+    for _ in 0..((seconds * SR) as usize / 64) {
+        for _ in 0..64 {
+            e.process_sample();
+        }
+        last.extend(meters(e));
+    }
+    last
+}
+
+#[test]
+fn meters_report_lanes_buses_and_master() {
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, BUS_SRC, 1);
+    let m = run_host(&mut e, 0.3);
+    let lane = m["a.p"];
+    assert!((lane[1] - 0.5).abs() < 0.05, "lane peak {lane:?}");
+    assert!((lane[0] - 0.5 / 2f32.sqrt()).abs() < 0.05, "lane rms {lane:?}");
+    assert!((m["bus:verb"][1] - 0.2).abs() < 0.05, "bus {:?}", m["bus:verb"]);
+    assert!(m["master"][1] > 0.6, "master {:?}", m["master"]);
+    // バスのミュート
+    e.set_mute(&stater_core::runtime::bus_mute_id("verb"), true);
+    let m = run_host(&mut e, 0.2);
+    assert!(m["bus:verb"][1] < 0.01, "muted bus {:?}", m["bus:verb"]);
+    assert!((m["a.p"][1] - 0.5).abs() < 0.05);
+}
+
+#[test]
+fn position_reports_loop_count_and_bar() {
+    use stater_core::runtime::EngineEvent;
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, BUS_SRC, 1);
+    let mut positions = Vec::new();
+    // 1 小節 = 2 秒、1 ループ = 2 小節。5 秒で loop 1 の 1 小節目（0 から数えて bar 0）まで進む
+    for _ in 0..(5.0 * SR) as usize / 64 {
+        for _ in 0..64 {
+            e.process_sample();
+        }
+        for ev in e.drain_events() {
+            if let EngineEvent::Position(Some(p)) = ev {
+                positions.push((p.loop_count, p.bar));
+            }
+        }
+    }
+    assert_eq!(positions, vec![(0, 0), (0, 1), (1, 0)]);
 }

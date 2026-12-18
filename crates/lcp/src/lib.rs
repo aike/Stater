@@ -45,6 +45,36 @@ pub struct Block {
     /// 拡張：入れ子のブロック（ミュート・ソロの単位など）の親。トップレベルなら省略
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub parent: Option<String>,
+    /// 拡張：ミキサーのトラック（ミュートでき、レベルメーターを持つ）。Stater ではレーンとバス
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub mixer: bool,
+}
+
+/// §11.1
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Meter {
+    pub id: String,
+    pub block_id: Option<String>,
+    pub kind: String,
+    pub range: Option<Range>,
+    /// "replace" | "eol" | 拡張 "track"（ヘッダなどのトラック表示に付ける。本文には描かない）
+    pub placement: String,
+    pub channels: u32,
+}
+
+/// §11.3 のバイナリフレームを作る
+pub fn stream_frame(stream_id: u16, engine_time: f64, data: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + data.len() * 4);
+    out.push(1u8);
+    out.push(0u8);
+    out.extend_from_slice(&stream_id.to_le_bytes());
+    out.extend_from_slice(&engine_time.to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    for v in data {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +230,24 @@ pub enum ClientMessage {
         #[serde(default)]
         quantize: Option<Quantize>,
     },
+    #[serde(rename = "stream/subscribe", rename_all = "camelCase")]
+    StreamSubscribe {
+        id: u64,
+        meter_ids: Vec<String>,
+        #[serde(default)]
+        rate: Option<f64>,
+    },
+    /// 通知（応答なし）
+    #[serde(rename = "stream/unsubscribe", rename_all = "camelCase")]
+    StreamUnsubscribe { stream_ids: Vec<u16> },
+    /// 拡張：ブロックを鳴らす（どう切り替えるかは言語が決める）
+    #[serde(rename = "block/play", rename_all = "camelCase")]
+    BlockPlay {
+        id: u64,
+        block_id: String,
+        #[serde(default)]
+        quantize: Option<Quantize>,
+    },
     #[serde(rename = "engine/state")]
     EngineState { id: u64 },
     #[serde(rename = "ping")]
@@ -237,6 +285,9 @@ const KNOWN_TYPES: &[&str] = &[
     "transport/panic",
     "block/mute",
     "block/solo",
+    "block/play",
+    "stream/subscribe",
+    "stream/unsubscribe",
     "engine/state",
     "ping",
     "control/set",
@@ -354,9 +405,23 @@ mod tests {
             Incoming::Message(ClientMessage::BlockSolo { block_id: None, .. })
         ));
         assert!(matches!(
+            parse_incoming(r#"{"type":"block/play","id":6,"blockId":"drop"}"#),
+            Incoming::Message(ClientMessage::BlockPlay { .. })
+        ));
+        assert!(matches!(
             parse_incoming(r#"{"type":"control/set","id":"a.b.gain.0","value":0.5,"gesture":"change"}"#),
             Incoming::Message(ClientMessage::ControlSet { .. })
         ));
+    }
+
+    #[test]
+    fn stream_frame_layout() {
+        let f = stream_frame(3, 1.5, &[0.25, -1.0]);
+        assert_eq!(f.len(), 24);
+        assert_eq!(&f[0..4], &[1, 0, 3, 0]);
+        assert_eq!(f64::from_le_bytes(f[4..12].try_into().unwrap()), 1.5);
+        assert_eq!(u32::from_le_bytes(f[12..16].try_into().unwrap()), 2);
+        assert_eq!(f32::from_le_bytes(f[20..24].try_into().unwrap()), -1.0);
     }
 
     #[test]

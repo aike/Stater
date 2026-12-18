@@ -6,12 +6,13 @@
     node test/cdp-ui-check.mjs <chrome-debug-port> http://localhost:1499/test/lcp-ui.html shot.png
 -->
 <html><head><meta charset="UTF-8" /><link rel="stylesheet" href="/src/styles.css" /></head>
-<body><div id="app"><div id="editor"></div><div id="console"></div></div>
+<body><div id="app"><div id="statebar"></div><div id="editor"></div><div id="console"></div></div>
 <script type="module">
 import { createEditor, flash } from "/src/editor.ts";
 import { knobExtension, controlsField } from "/src/widgets/knob.ts";
 import { LcpEngine } from "/src/engine/lcp-engine.ts";
 import { blocksOf, blocksField as blocksFieldRef } from "/src/blocks.ts";
+import { StateBar } from "/src/statebar.ts";
 import { forEachDiagnostic } from "@codemirror/lint";
 
 // 先頭に日本語のコメント（UTF-8 と UTF-16 で位置がずれることを確かめる）
@@ -44,6 +45,15 @@ state quiet {
         voice { osc.noise() |> gain(0) |> out }
     }
 }
+
+bus room {
+    gain(1.0) |> out
+}
+
+state still {
+    loop_bars: 1
+    lane tone { osc.sine(freq: 220) |> gain(0) |> out }
+}
 `;
 const logs = [];
 let view;
@@ -54,10 +64,20 @@ const engine = new LcpEngine({
   log: (m) => logs.push(m),
   onStatus: () => {},
   flash,
+  onMeter: (id, d) => { frames.set(id, (frames.get(id) ?? 0) + 1); bar.setLevel(id, d); },
 });
 const sent = [];
+const bar = new StateBar(document.getElementById("statebar"), {
+  jump: (b) => view.dispatch({ selection: { anchor: b.from } }),
+  play: (b) => engine.play(b.id),
+  mute: (l) => engine.toggleMute(l),
+  solo: (l) => engine.toggleSolo(l),
+  isMuted: (id) => engine.isMuted(id),
+  subscribeMeters: (ids) => engine.setMeterSubscriptions(ids),
+});
+const frames = new Map();
 view = createEditor({
-  parent: document.getElementById("editor"), doc: DOC, keys: [], onUpdate: (u) => engine.onUpdate(u),
+  parent: document.getElementById("editor"), doc: DOC, keys: [], onUpdate: (u) => { bar.update(u.state); engine.onUpdate(u); },
   extra: [knobExtension({ onChange: (id, value, gesture) => { sent.push([id, value, gesture]); engine.setControl(id, value, gesture); } })],
 });
 engine.start();
@@ -74,7 +94,7 @@ const blockById = (id) => blocksOf(view.state).find((b) => b.id === id);
 window.runUi = async () => {
   const r = {};
   await until(() => engine.connected);
-  await until(() => blocksOf(view.state).length === 4);
+  await until(() => blocksOf(view.state).length === 6);
   const intro = blockById("intro");
   r.blocks = blocksOf(view.state).map((b) => `${b.id}:${b.state}`).join(" ");
   r.introRangeOk = view.state.sliceDoc(intro.from, intro.to).startsWith("state intro {") && view.state.sliceDoc(intro.from, intro.to).endsWith("}");
@@ -169,6 +189,43 @@ window.runUi = async () => {
   await engine.toggleSolo();
   view.dispatch({ selection: { anchor: 0 } });
   await engine.toggleMute(); // レーンの外
+
+  // ---- ヘッダ ----
+  const chips = () => [...document.querySelectorAll("#statebar .sb-row:first-child .sb-chip")];
+  r.headerStates = chips().map((c) => `${c.textContent}:${c.className.replace(/sb-chip ?/, "").trim()}`).join(" ");
+  r.headerLanes = [...document.querySelectorAll("#statebar .sb-lane-name")].map((e) => e.textContent).join(" ");
+  r.headerLabels = [...document.querySelectorAll("#statebar .sb-label")].map((e) => e.textContent).join(" ");
+  // still を評価してから、ヘッダで ⌘+クリック → 次の小節で切り替わる
+  view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf("state still") + 3 } });
+  await engine.evaluate("cursor");
+  await sleep(100);
+  chips().find((c) => c.textContent.startsWith("still")).dispatchEvent(new MouseEvent("click", { metaKey: true, bubbles: true }));
+  await until(() => document.querySelector("#statebar .sb-next-label"));
+  r.nextShown = document.querySelector("#statebar .sb-next-label").textContent;
+  r.nextChip = chips().find((c) => c.classList.contains("sb-next"))?.textContent;
+  await until(() => blocksOf(view.state).find((b) => b.id === "still")?.state === "live", 5000);
+  r.afterSwitch = chips().filter((c) => c.classList.contains("sb-live")).map((c) => c.textContent).join(" ");
+  r.nextCleared = !document.querySelector("#statebar .sb-next-label");
+  r.lanesAfterSwitch = [...document.querySelectorAll("#statebar .sb-lane-name")].map((e) => e.textContent).join(" ");
+  document.querySelector("#statebar .sb-toggle").click(); // tone の M
+  await until(() => view.state.field(blocksFieldRef).blocks.find((b) => b.id === "still.tone")?.state === "muted");
+  r.headerMute = document.querySelector("#statebar .sb-toggle").classList.contains("on");
+
+  // ---- バス、メーター、loop_count ----
+  // room を評価して、トラックの行にバスとして出す
+  view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf("bus room") + 2 } });
+  await engine.evaluate("cursor");
+  await until(() => document.querySelector("#statebar .sb-bus"));
+  r.tracks = [...document.querySelectorAll("#statebar .sb-row:last-child .sb-lane-name")].map((e) => e.textContent).join(" ");
+  r.busHasSolo = document.querySelector("#statebar .sb-bus").querySelectorAll(".sb-toggle").length === 2;
+  await until(() => (frames.get("room") ?? 0) > 3 && (frames.get("still.tone") ?? 0) > 3);
+  r.meterFrames = { tone: frames.get("still.tone") > 3, room: frames.get("room") > 3 };
+  document.querySelector("#statebar .sb-bus .sb-toggle").click();
+  await until(() => view.state.field(blocksFieldRef).blocks.find((b) => b.id === "room")?.state === "muted");
+  r.busMuted = true;
+  await until(() => Number([...document.querySelectorAll("#statebar .sb-pos-value")].at(-1)?.textContent) >= 1, 5000);
+  r.loopCount = [...document.querySelectorAll("#statebar .sb-field")].map((f) => f.textContent).join(" | ");
+  r.masterFrames = (frames.get("master") ?? 0) > 3;
   await engine.hush();
 
   r.logs = logs.map((l) => `${l.level}: ${l.text}`);

@@ -11,6 +11,8 @@ export interface BlockView {
   to: number;
   /** 入れ子のブロック（Stater ではレーン。ミュート・ソロの単位）の親 */
   parent: string | null;
+  /** ミキサーのトラック（Stater ではレーンとバス）。ミュートでき、レベルメーターを持つ */
+  mixer: boolean;
 }
 
 interface BlocksValue {
@@ -20,6 +22,28 @@ interface BlocksValue {
   /** 評価後に編集されたブロック */
   modified: Set<string>;
 }
+
+/** エンジンのセッションの状態（ヘッダの表示用。protocol.md §6.4 の拡張） */
+export interface SessionInfo {
+  /** ソロ中の子ブロック */
+  solo: string | null;
+  /** 予約中の遷移 */
+  next: { blockId: string; atBeat: number } | null;
+  /** 見出し（エンジンが hello で知らせる。Stater なら state / lane） */
+  labels: { player: string; child: string };
+  /** 再生位置（protocol.md §10.1 の transport。拡張の loopCount など） */
+  position: { state: string; loopCount: number; bar: number; loopBars: number; tempo: number; beat: number; beatsPerBar: number } | null;
+}
+
+export const setSessionInfo = StateEffect.define<Partial<SessionInfo>>();
+
+export const sessionInfoField = StateField.define<SessionInfo>({
+  create: () => ({ solo: null, next: null, labels: { player: "player", child: "part" }, position: null }),
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setSessionInfo)) value = { ...value, ...e.value };
+    return value;
+  },
+});
 
 export const setBlocks = StateEffect.define<BlockView[]>();
 export const setBlockStates = StateEffect.define<Record<string, BlockView["state"]>>();
@@ -164,6 +188,26 @@ export function flashApplied(view: EditorView, ids: string[], ms = 350) {
   setTimeout(() => view.dispatch({ effects: appliedFlash.of(null) }), ms);
 }
 
+/** 再生用のトップレベルのブロック（Stater ではステート）。文書の順 */
+export function playersOf(state: EditorState): BlockView[] {
+  // ミキサーのトラック（Stater のバス）は除く
+  return blocksOf(state).filter((b) => b.kind === "player" && !b.mixer);
+}
+
+/** 評価が一度でも成功したか（エンジンが知っているか） */
+export function isEvaluated(state: EditorState, id: string): boolean {
+  return state.field(blocksField).evaluated.has(id);
+}
+
+/** トップレベルのミキサーのトラック（Stater ではバス） */
+export function topTracksOf(state: EditorState): BlockView[] {
+  return blocksOf(state).filter((b) => b.mixer);
+}
+
+export function childrenOf(state: EditorState, parent: string): BlockView[] {
+  return state.field(blocksField).blocks.filter((b) => b.parent === parent);
+}
+
 export function blocksExtension(): Extension {
-  return [blocksField, blockGutter, appliedField];
+  return [sessionInfoField, blocksField, blockGutter, appliedField];
 }

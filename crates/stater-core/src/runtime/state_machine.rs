@@ -78,6 +78,26 @@ pub enum EngineEvent {
     Applied { ticket: u64, at_beat: f64 },
     /// 再生中のステートが変わった（None は停止）
     ActiveChanged { state: Option<String>, at_beat: f64 },
+    /// 予約中の遷移が変わった（None は予約なし）。`at_beat` は切り替わる見込みの通算拍
+    NextChanged { next: Option<(String, f64)> },
+    /// 再生位置（ステート、ループ回数、小節）が変わった。None は停止
+    Position(Option<Position>),
+    /// レベルメーター。ID はレーン `ステート.レーン`、バス `bus:名前`、全体 `master`。
+    /// 値は `[rms_l, peak_l, rms_r, peak_r]`（線形振幅）
+    Meters { time: f64, levels: Vec<(String, [f32; 4])> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Position {
+    pub state: String,
+    /// 完了したループの回数（言語の `loop_count`）
+    pub loop_count: u64,
+    /// ループ内の小節（0 から）
+    pub bar: u32,
+    pub loop_bars: u32,
+    pub tempo: f64,
+    /// 通算拍
+    pub beat: f64,
 }
 
 /// `apply_eval` の結果
@@ -121,6 +141,8 @@ pub struct StateInstance {
     /// レーンごとのミュートのゲイン（現在値と目標値。lanes と同じ並び）
     pub lane_gain: Vec<f32>,
     pub lane_target: Vec<f32>,
+    /// レーンごとのレベルメーター（lanes と同じ並び）
+    pub lane_meters: Vec<MeterAcc>,
 }
 
 /// ミュート・ソロの切り替えにかけるフェード
@@ -138,6 +160,50 @@ impl StateInstance {
 struct BusRuntime {
     chain: Chain,
     input_accum: Stereo,
+    /// ミュートのゲイン（現在値と目標値）
+    gain: f32,
+    target: f32,
+    meter: MeterAcc,
+}
+
+impl BusRuntime {
+    fn new() -> Self {
+        BusRuntime { chain: Chain::default(), input_accum: (0.0, 0.0), gain: 1.0, target: 1.0, meter: MeterAcc::default() }
+    }
+}
+
+/// レベルメーターの集計（公開の間隔ごとにリセットする）
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MeterAcc {
+    peak: [f32; 2],
+    sumsq: [f64; 2],
+    n: u32,
+}
+
+impl MeterAcc {
+    fn add(&mut self, s: Stereo) {
+        self.peak[0] = self.peak[0].max(s.0.abs());
+        self.peak[1] = self.peak[1].max(s.1.abs());
+        self.sumsq[0] += (s.0 as f64) * (s.0 as f64);
+        self.sumsq[1] += (s.1 as f64) * (s.1 as f64);
+        self.n += 1;
+    }
+
+    /// `[rms_l, peak_l, rms_r, peak_r]`（protocol.md §11.3 の level）を返してリセットする
+    fn take(&mut self) -> [f32; 4] {
+        let n = self.n.max(1) as f64;
+        let out = [(self.sumsq[0] / n).sqrt() as f32, self.peak[0], (self.sumsq[1] / n).sqrt() as f32, self.peak[1]];
+        *self = MeterAcc::default();
+        out
+    }
+}
+
+/// メーターを公開する間隔（秒）
+const METER_INTERVAL: f64 = 1.0 / 30.0;
+
+/// バスをミュートするときの ID（レーンの `ステート.レーン` と衝突しない）
+pub fn bus_mute_id(name: &str) -> String {
+    format!("bus:{}", name)
 }
 
 struct Crossfade {
@@ -164,6 +230,13 @@ pub struct Engine {
     active: Option<StateInstance>,
     crossfade: Option<Crossfade>,
     pending_transition: Option<TransitionCall>,
+    /// 最後に知らせた予約中の遷移（変わったときだけ NextChanged を出す）
+    reported_next: Option<(String, i64)>,
+    /// 最後に知らせた再生位置
+    reported_position: Option<(String, u64, u32, u32, f64)>,
+    master_meter: MeterAcc,
+    samples_since_meter: u64,
+    samples_total: u64,
 
     rng: SmallRng,
 
@@ -429,6 +502,7 @@ fn process_instance(
     let n_lanes = inst.lanes.len();
     inst.lane_gain.resize(n_lanes, 1.0);
     inst.lane_target.resize(n_lanes, 1.0);
+    inst.lane_meters.resize(n_lanes, MeterAcc::default());
     let ramp = (1.0 / (MUTE_FADE_SECONDS * sample_rate)).min(1.0) as f32;
 
     for (i, (_, lane)) in inst.lanes.iter_mut().enumerate() {
@@ -516,6 +590,7 @@ fn process_instance(
         }
         mix.0 += lane_mix.0 * gain;
         mix.1 += lane_mix.1 * gain;
+        inst.lane_meters[i].add((lane_mix.0 * gain, lane_mix.1 * gain));
     }
     mix
 }
@@ -538,6 +613,11 @@ impl Engine {
             active: None,
             crossfade: None,
             pending_transition: None,
+            reported_next: None,
+            reported_position: None,
+            master_meter: MeterAcc::default(),
+            samples_since_meter: 0,
+            samples_total: 0,
             rng: SmallRng::from_entropy(),
             beat_clock: 0.0,
             events: Vec::new(),
@@ -566,6 +646,11 @@ impl Engine {
             active: None,
             crossfade: None,
             pending_transition: None,
+            reported_next: None,
+            reported_position: None,
+            master_meter: MeterAcc::default(),
+            samples_since_meter: 0,
+            samples_total: 0,
             rng: SmallRng::from_entropy(),
             beat_clock: 0.0,
             events: Vec::new(),
@@ -629,6 +714,7 @@ impl Engine {
             tail_only: false,
             lane_gain: Vec::new(),
             lane_target: Vec::new(),
+            lane_meters: Vec::new(),
         })
     }
 
@@ -717,7 +803,7 @@ impl Engine {
             let next_idx = self.bus_runtimes.len();
             let idx = *self.bus_index.entry(bus.name.clone()).or_insert(next_idx);
             if idx == self.bus_runtimes.len() {
-                self.bus_runtimes.push(BusRuntime { chain: Chain::default(), input_accum: (0.0, 0.0) });
+                self.bus_runtimes.push(BusRuntime::new());
             }
             if changed {
                 let mut build_ctx = graph::BuildCtx {
@@ -893,7 +979,7 @@ impl Engine {
         }
     }
 
-    /// レーン（`ステート.レーン`）をミュートする／解除する。短いフェードで切り替わる
+    /// レーン（`ステート.レーン`）かバス（`bus_mute_id(名前)`）をミュートする／解除する。短いフェードで切り替わる
     pub fn set_mute(&mut self, lane_id: &str, muted: bool) {
         if muted {
             self.muted.insert(lane_id.to_string());
@@ -930,6 +1016,12 @@ impl Engine {
     }
 
     fn refresh_lane_targets(&mut self) {
+        // バス：ミュートだけ（ソロ中のレーンのセンドを聞けるよう、レーンのソロでは止めない）
+        for (name, idx) in &self.bus_index {
+            if let Some(b) = self.bus_runtimes.get_mut(*idx) {
+                b.target = if self.muted.contains(&bus_mute_id(name)) { 0.0 } else { 1.0 };
+            }
+        }
         let (muted, solo) = (&self.muted, &self.solo);
         let insts = self.active.iter_mut().chain(self.crossfade.as_mut().map(|c| &mut c.old));
         for inst in insts {
@@ -971,7 +1063,38 @@ impl Engine {
         }
         let verb = if matches!(call, TransitionCall::Goto { .. }) { "goto" } else { "fadeto" };
         self.pending_transition = Some(call);
+        self.report_next();
         Ok(format!("{} {} ({})", verb, target, when))
+    }
+
+    /// 予約中の遷移と、切り替わる見込みの通算拍
+    pub fn next_transition(&self) -> Option<(String, f64)> {
+        let call = self.pending_transition.as_ref()?;
+        let active = self.active.as_ref()?;
+        let samples_per_beat = self.sample_rate * 60.0 / active.tempo;
+        let t = &active.transport;
+        let (state, wait) = match call {
+            TransitionCall::Goto { state, timing } => (
+                state,
+                match timing {
+                    Timing::Immediate => 0.0,
+                    Timing::Bar => t.samples_to_next_bar(),
+                    Timing::LoopEnd => t.samples_to_next_loop(),
+                },
+            ),
+            TransitionCall::Fadeto { state, .. } => (state, t.samples_to_next_bar()),
+        };
+        Some((state.clone(), self.beat_clock + wait / samples_per_beat))
+    }
+
+    fn report_next(&mut self) {
+        let next = self.next_transition();
+        // 見込みの拍は時間とともに変わらないが、浮動小数の誤差で揺れないよう丸めて比べる
+        let key = next.as_ref().map(|(s, b)| (s.clone(), (b * 1000.0).round() as i64));
+        if key != self.reported_next {
+            self.reported_next = key;
+            self.events.push(EngineEvent::NextChanged { next });
+        }
     }
 
     /// 短いフェードをかけて全停止する。
@@ -1014,13 +1137,45 @@ impl Engine {
         self.crossfade = None;
         self.pending_transition = None;
         self.hush_fade = None;
+        self.report_next();
         if was_playing {
             self.events.push(EngineEvent::ActiveChanged { state: None, at_beat: self.beat_clock });
         }
     }
 
     /// 溜まった通知を取り出す。
+    /// ホストがバッファごとに呼ぶ。位置が変わっていれば Position を、間隔が来ていれば Meters を足して返す
     pub fn drain_events(&mut self) -> Vec<EngineEvent> {
+        let pos = self.active.as_ref().map(|a| (a.state_name.clone(), a.transport.loop_count(), a.transport.bar_in_loop(), a.loop_bars, a.tempo));
+        if pos != self.reported_position {
+            self.reported_position = pos.clone();
+            self.events.push(EngineEvent::Position(pos.map(|(state, loop_count, bar, loop_bars, tempo)| Position {
+                state,
+                loop_count,
+                bar,
+                loop_bars,
+                tempo,
+                beat: self.beat_clock,
+            })));
+        }
+        if self.samples_since_meter as f64 >= METER_INTERVAL * self.sample_rate {
+            self.samples_since_meter = 0;
+            let mut levels = vec![("master".to_string(), self.master_meter.take())];
+            let insts = self.active.iter_mut().chain(self.crossfade.as_mut().map(|c| &mut c.old));
+            for inst in insts {
+                for (i, (d, _)) in inst.lanes.iter().enumerate() {
+                    if let Some(m) = inst.lane_meters.get_mut(i) {
+                        levels.push((format!("{}.{}", inst.state_name, d.name), m.take()));
+                    }
+                }
+            }
+            for (name, idx) in &self.bus_index {
+                if let Some(b) = self.bus_runtimes.get_mut(*idx) {
+                    levels.push((bus_mute_id(name), b.meter.take()));
+                }
+            }
+            self.events.push(EngineEvent::Meters { time: self.samples_total as f64 / self.sample_rate, levels });
+        }
         std::mem::take(&mut self.events)
     }
 
@@ -1071,6 +1226,7 @@ impl Engine {
             None => 60.0 / self.tempo_default.max(1.0) * self.sample_rate,
         };
         self.beat_clock += 1.0 / beat_len.max(1.0);
+        self.samples_total += 1;
 
         let mut lanes_rebuilt = false;
         if let Some(active) = &mut self.active {
@@ -1111,8 +1267,10 @@ impl Engine {
                 }
             }
 
+            let mut next_changed = false;
             if bar_started && self.pending_transition.is_none() {
                 evaluate_on_clauses(active, &mut self.rng, &mut self.pending_transition);
+                next_changed = self.pending_transition.is_some();
             }
 
             if self.crossfade.is_none() {
@@ -1128,8 +1286,12 @@ impl Engine {
                     if fire {
                         self.pending_transition = None;
                         self.start_transition(pt);
+                        next_changed = true;
                     }
                 }
+            }
+            if next_changed {
+                self.report_next();
             }
         }
 
@@ -1223,14 +1385,25 @@ impl Engine {
             }
         }
         let mut bus_sends: Vec<(usize, Stereo)> = Vec::new();
+        let ramp = (1.0 / (MUTE_FADE_SECONDS * self.sample_rate)).min(1.0) as f32;
         for b in self.bus_runtimes.iter_mut() {
             let (l, r) = b.chain.process(&ctx, b.input_accum, &mut bus_sends);
-            master.0 += l;
-            master.1 += r;
+            if b.gain < b.target {
+                b.gain = (b.gain + ramp).min(b.target);
+            } else if b.gain > b.target {
+                b.gain = (b.gain - ramp).max(b.target);
+            }
+            let out = (l * b.gain, r * b.gain);
+            b.meter.add(out);
+            master.0 += out.0;
+            master.1 += out.1;
             b.input_accum = (0.0, 0.0);
         }
 
-        (master.0.clamp(-1.0, 1.0), master.1.clamp(-1.0, 1.0))
+        let out = (master.0.clamp(-1.0, 1.0), master.1.clamp(-1.0, 1.0));
+        self.master_meter.add(out);
+        self.samples_since_meter += 1;
+        out
     }
 
     pub fn active_state_name(&self) -> Option<&str> {
