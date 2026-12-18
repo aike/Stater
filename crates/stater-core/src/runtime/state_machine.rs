@@ -350,6 +350,7 @@ fn collect_meters(program: &Program) -> Vec<(String, crate::dsp::meter::TapKind)
             match &lane.kind {
                 LaneKind::Continuous(p) => pipeline(p),
                 LaneKind::Triggered { voice, .. } => pipeline(voice),
+                LaneKind::Use(_) => {}
             }
         }
     }
@@ -400,6 +401,7 @@ fn collect_controls(program: &Program) -> Vec<(String, ControlValue)> {
                     pattern(pat, &mut out);
                     pipeline(voice, &mut out);
                 }
+                LaneKind::Use(_) => {}
             }
         }
     }
@@ -482,6 +484,7 @@ fn build_one_lane(
     sample_rate: f64,
 ) -> Result<LaneRuntime, String> {
     match &lane_decl.kind {
+        LaneKind::Use(u) => Err(format!("def lane '{}' was not expanded", u.def)),
         LaneKind::Continuous(pipeline) => {
             let chain = graph::build_pipeline(pipeline, globals, build_ctx)?;
             Ok(LaneRuntime::Continuous(chain))
@@ -950,19 +953,27 @@ impl Engine {
                     samples: SampleLocator::new(self.base_dir.clone(), self.sample_dirs.clone()),
                     gate_samples_hint: 44100,
                 };
+                // def lane から展開したレーンは、どの def かも添える
+                let lane_label = match &lane.from_def {
+                    Some(d) => format!("lane '{}' (def lane '{}')", lane.name, d),
+                    None => format!("lane '{}'", lane.name),
+                };
                 match &lane.kind {
                     LaneKind::Continuous(p) => {
                         graph::build_pipeline(p, &globals, &mut build_ctx)
-                            .map_err(|e| format!("state '{}' lane '{}': {}", state.name, lane.name, e))?;
+                            .map_err(|e| format!("state '{}' {}: {}", state.name, lane_label, e))?;
                     }
                     LaneKind::Triggered { voice, .. } => {
                         let mut env = globals.clone();
                         env.insert("note".to_string(), EnvVal::Pitch(Pitch { midi: 60 }));
                         env.insert("vel".to_string(), EnvVal::Num(1.0));
                         graph::build_pipeline(voice, &env, &mut build_ctx)
-                            .map_err(|e| format!("state '{}' lane '{}' voice: {}", state.name, lane.name, e))?;
+                            .map_err(|e| format!("state '{}' {} voice: {}", state.name, lane_label, e))?;
                         graph::lane_synth_fx(voice, &env, &mut build_ctx)
-                            .map_err(|e| format!("state '{}' lane '{}' voice: {}", state.name, lane.name, e))?;
+                            .map_err(|e| format!("state '{}' {} voice: {}", state.name, lane_label, e))?;
+                    }
+                    LaneKind::Use(u) => {
+                        return Err(format!("state '{}' lane '{}': def lane '{}' was not expanded", state.name, lane.name, u.def));
                     }
                 }
             }

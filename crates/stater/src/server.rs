@@ -424,6 +424,15 @@ impl Server {
         if targets.is_empty() {
             return vec![lcp::err(id, code::EVAL_FAILED, "no block to evaluate here", json!({ "docVersion": doc_version, "diagnostics": [] }))];
         }
+        let only_defs = targets.iter().all(|t| self.analysis.block(t).is_some_and(|b| b.kind == ItemKind::Def));
+        // ステートが使っている def lane も、その時点の内容で評価したことにする（def の中のノブも評価済みになる）
+        let mut targets = targets;
+        let used: Vec<String> = targets.iter().filter_map(|t| self.analysis.block(t)).flat_map(|b| b.uses.clone()).collect();
+        for u in used {
+            if !targets.contains(&u) {
+                targets.push(u);
+            }
+        }
 
         let prepared = match self.session.prepare(&self.analysis, &targets) {
             Ok(p) => p,
@@ -444,6 +453,36 @@ impl Server {
 
         let ticket = self.next_ticket;
         self.next_ticket += 1;
+
+        // def lane だけの評価は、構文を確かめるだけで音には何もしない（使っているステートを評価したときに反映される）
+        if only_defs {
+            self.session.commit(prepared.commits);
+            for t in &targets {
+                self.failed.remove(t);
+            }
+            let eval_id = format!("e-{:04}", ticket);
+            let at = self.position.as_ref().map(|p| p.beat).unwrap_or(0.0);
+            let users: Vec<String> = self
+                .analysis
+                .blocks
+                .iter()
+                .filter(|b| b.uses.iter().any(|u| targets.contains(u)))
+                .filter_map(|b| b.name.clone())
+                .collect();
+            let note = if users.is_empty() {
+                "def lane: no state uses it yet".to_string()
+            } else {
+                format!("def lane: applied when you evaluate the state that uses it ({})", users.join(", "))
+            };
+            let scheduled: Vec<Value> = targets.iter().map(|b| json!({ "blockId": b, "atBeat": at })).collect();
+            return vec![
+                lcp::ok(id, json!({ "docVersion": doc_version, "evalId": eval_id, "scheduled": scheduled, "diagnostics": [], "controls": self.controls_json(Some(&targets)) })),
+                log_msg("info", note),
+                json!({ "type": "eval/applied", "evalId": eval_id, "blockIds": targets, "atBeat": at }),
+                self.block_state_notification(),
+            ];
+        }
+
         let base_dir = path.as_deref().and_then(|p| std::path::Path::new(p).parent()).map(|p| p.to_path_buf());
         let (tx, rx) = crossbeam_channel::bounded(1);
         let _ = self.cmd_tx.send(AudioCmd::Eval {
@@ -721,6 +760,7 @@ impl Server {
                 state: self.block_state(b),
                 parent: None,
                 mixer: b.kind == ItemKind::Bus,
+                uses: b.uses.clone(),
             });
             for l in &b.lanes {
                 out.push(lcp::Block {
@@ -731,6 +771,7 @@ impl Server {
                     state: self.lane_state(b, l),
                     parent: Some(b.id.clone()),
                     mixer: true,
+                    uses: vec![],
                 });
             }
         }

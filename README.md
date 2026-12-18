@@ -91,6 +91,10 @@ lane bass {
 
 See `docs/language.md` §5.1.3 and §8.8, and `examples/synth.stater`.
 
+## Reusable lanes (`def lane`)
+
+`def lane name(param = default, ...) { ... }` defines a whole lane (pattern, rate, voice settings and voice) once; a state uses it with `lane name`, `lane name(param: value)` or `lane mylane = name(...)`. It is a macro: a state picks up the def's current text when that state is evaluated, so editing a def changes nothing until you evaluate the states that use them (they get the "edited" mark). Knobs inside the def are one shared knob; knobs passed as arguments belong to that state. Patterns can be passed as arguments. See `docs/language.md` §4.5.
+
 ## Project layout
 
 This repository is a Cargo workspace containing the language, the sound engine and the editor.

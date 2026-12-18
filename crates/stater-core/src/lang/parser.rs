@@ -21,8 +21,11 @@ impl std::error::Error for ParseError {}
 
 type PResult<T> = Result<T, ParseError>;
 
+/// ファイル全体を解析し、`def lane` を展開する（ファイルをそのまま鳴らすとき）
 pub fn parse_source(src: &str) -> Result<Program, String> {
-    parse_source_spanned(src).map_err(|e| e.to_string())
+    let mut p = parse_source_spanned(src).map_err(|e| e.to_string())?;
+    crate::lang::expand::expand_program(&mut p)?;
+    Ok(p)
 }
 
 /// エラー位置（バイト範囲）付きで解析する。
@@ -50,11 +53,14 @@ fn lex_to_parse_error(e: crate::lang::lexer::LexError) -> ParseError {
 pub struct Parser {
     toks: Vec<SpannedToken>,
     pos: usize,
+    /// `def lane` の本体を読んでいる間：引数の名前と、設定に書いた引数の記録
+    def_params: Option<Vec<String>>,
+    bound_settings: Vec<(String, String)>,
 }
 
 impl Parser {
     pub fn new(toks: Vec<SpannedToken>) -> Self {
-        Parser { toks, pos: 0 }
+        Parser { toks, pos: 0, def_params: None, bound_settings: Vec::new() }
     }
 
     fn peek(&self) -> &Token {
@@ -143,6 +149,7 @@ impl Parser {
         let mut fns = vec![];
         let mut buses = vec![];
         let mut states = vec![];
+        let mut def_lanes = vec![];
 
         loop {
             match self.peek().clone() {
@@ -186,13 +193,81 @@ impl Parser {
                     "fn" => fns.push(self.parse_fn_decl()?),
                     "bus" => buses.push(self.parse_bus_decl()?),
                     "state" => states.push(self.parse_state_decl()?),
+                    "def" => def_lanes.push(self.parse_def_decl()?),
                     other => return Err(self.err(format!("unexpected top-level item '{}'", other))),
                 },
                 other => return Err(self.err(format!("unexpected token {:?} at top level", other))),
             }
         }
 
-        Ok(Program { tempo, entry, sample_dirs, lets, fns, buses, states })
+        Ok(Program { tempo, entry, sample_dirs, lets, fns, buses, states, def_lanes })
+    }
+
+    /// `def lane 名前(引数 = 既定値, ...) { レーンの本体 }`
+    fn parse_def_decl(&mut self) -> PResult<DefLaneDecl> {
+        let start = self.toks[self.pos].start;
+        self.advance(); // def
+        if !self.check_ident("lane") {
+            return Err(self.err("expected 'lane' after 'def' (only 'def lane' is supported)"));
+        }
+        self.advance();
+        let name = self.expect_ident()?;
+        let mut params: Vec<DefParam> = vec![];
+        if matches!(self.peek(), Token::LParen) {
+            self.advance();
+            while !matches!(self.peek(), Token::RParen) {
+                let pname = self.expect_ident()?;
+                if params.iter().any(|p| p.name == pname) {
+                    return Err(self.err(format!("duplicate parameter '{}'", pname)));
+                }
+                let default = if matches!(self.peek(), Token::Eq) {
+                    self.advance();
+                    Some(self.parse_def_arg()?)
+                } else {
+                    None
+                };
+                params.push(DefParam { name: pname, default });
+                if matches!(self.peek(), Token::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect(Token::RParen)?;
+        }
+        self.expect(Token::LBrace)?;
+        self.def_params = Some(params.iter().map(|p| p.name.clone()).collect());
+        self.bound_settings.clear();
+        let body = self.parse_lane_body();
+        self.def_params = None;
+        let body = body?;
+        self.expect(Token::RBrace)?;
+        let bound_settings = std::mem::take(&mut self.bound_settings);
+        Ok(DefLaneDecl { name, params, body, bound_settings, span: self.span_from(start) })
+    }
+
+    /// マクロの引数の値：パターン関数（`seq(...)` など）ならパターン、それ以外は式
+    fn parse_def_arg(&mut self) -> PResult<DefArg> {
+        let is_pattern = matches!(self.peek(), Token::Ident(n) if matches!(n.as_str(), "seq" | "choice" | "euclidean" | "prob" | "beat"))
+            && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Token::LParen));
+        if is_pattern {
+            Ok(DefArg::Pattern(self.parse_pattern_expr()?))
+        } else {
+            Ok(DefArg::Expr(self.parse_expr()?))
+        }
+    }
+
+    /// `def lane` の本体で、設定の値に引数の名前が書いてあれば記録して true
+    fn bind_setting(&mut self, setting: &str) -> bool {
+        let Some(params) = &self.def_params else { return false };
+        let Token::Ident(n) = self.peek() else { return false };
+        if !params.contains(n) || matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Token::LParen)) {
+            return false;
+        }
+        let n = n.clone();
+        self.advance();
+        self.bound_settings.push((setting.to_string(), n));
+        true
     }
 
     fn parse_fn_decl(&mut self) -> PResult<FnDecl> {
@@ -266,17 +341,52 @@ impl Parser {
         let start = self.toks[self.pos].start;
         self.advance(); // lane
         let name = self.expect_ident()?;
+        // `def lane` の呼び出し：`lane 名前` / `lane 名前(...)` / `lane レーン名 = 名前(...)`
+        if !matches!(self.peek(), Token::LBrace) {
+            let def = if matches!(self.peek(), Token::Eq) {
+                self.advance();
+                self.expect_ident()?
+            } else {
+                name.clone()
+            };
+            let mut args: Vec<(String, DefArg)> = vec![];
+            if matches!(self.peek(), Token::LParen) {
+                self.advance();
+                while !matches!(self.peek(), Token::RParen) {
+                    let k = self.expect_ident()?;
+                    self.expect(Token::Colon)?;
+                    if args.iter().any(|(a, _)| *a == k) {
+                        return Err(self.err(format!("argument '{}' is given twice", k)));
+                    }
+                    args.push((k, self.parse_def_arg()?));
+                    if matches!(self.peek(), Token::Comma) {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(Token::RParen)?;
+            }
+            return Ok(LaneDecl { name, kind: LaneKind::Use(DefUse { def, args }), from_def: None, span: self.span_from(start) });
+        }
         self.expect(Token::LBrace)?;
+        let kind = self.parse_lane_body()?;
+        self.expect(Token::RBrace)?;
+        Ok(LaneDecl { name, kind, from_def: None, span: self.span_from(start) })
+    }
+
+    /// レーンの本体（`{` と `}` の間）
+    fn parse_lane_body(&mut self) -> PResult<LaneKind> {
         let kind = if self.check_ident("pattern") {
             self.advance();
             self.expect(Token::Colon)?;
-            let pattern = self.parse_pattern_expr()?;
+            let pattern = if self.bind_setting("pattern") { PatternExpr::Seq(vec![]) } else { self.parse_pattern_expr()? };
             if !self.check_ident("rate") {
                 return Err(self.err("expected 'rate' after 'pattern' in lane"));
             }
             self.advance();
             self.expect(Token::Colon)?;
-            let rate = self.parse_rate_literal()?;
+            let rate = if self.bind_setting("rate") { (1, 4) } else { self.parse_rate_literal()? };
             let opts = self.parse_voice_opts()?;
             if !self.check_ident("voice") {
                 return Err(self.err("expected 'voice' block after 'rate' in lane (settings allowed in between: poly, mono, glide, gate)"));
@@ -290,8 +400,7 @@ impl Parser {
             let pipeline = self.parse_pipeline()?;
             LaneKind::Continuous(pipeline)
         };
-        self.expect(Token::RBrace)?;
-        Ok(LaneDecl { name, kind, span: self.span_from(start) })
+        Ok(kind)
     }
 
     /// `rate:` と `voice` の間の設定（順不同、省略可）
@@ -304,6 +413,9 @@ impl Parser {
             };
             self.advance();
             self.expect(Token::Colon)?;
+            if self.bind_setting(&key) {
+                continue;
+            }
             match key.as_str() {
                 "poly" => {
                     let n = self.parse_int()?;

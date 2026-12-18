@@ -92,6 +92,8 @@ export const staterParser: StreamParser<StaterState> = {
         state.afterNamespace = false;
         return "variableName.function";
       }
+      // `def lane 名前`：def の後の lane が名前を待つ
+      if (w === "def") return "definitionKeyword";
       if (DECL.has(w)) {
         state.expectName = true;
         return "definitionKeyword";

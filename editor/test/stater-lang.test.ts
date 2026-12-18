@@ -31,3 +31,8 @@ test("comments, including block comments across lines", () => {
     "on:keyword", "loop_count:variableName.special", ">=:operator", "4:number",
   ]);
 });
+
+test("def lane and its use", () => {
+  assert.deepEqual(kinds("def lane bassline(cutoff = 160) {").slice(0, 3), ["def:definitionKeyword", "lane:definitionKeyword", "bassline:typeName"]);
+  assert.deepEqual(kinds("lane bass = bassline(cutoff: 90)").slice(0, 4), ["lane:definitionKeyword", "bass:typeName", "=:operator", "bassline:variableName.function"]);
+});

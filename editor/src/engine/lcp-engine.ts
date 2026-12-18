@@ -3,6 +3,8 @@ import type { ViewUpdate } from "@codemirror/view";
 import type { EditorView } from "@codemirror/view";
 import {
   type BlockView,
+  blockSignature,
+  blocksField,
   blocksInRange,
   blocksOf,
   clearBlocks,
@@ -155,7 +157,7 @@ export class LcpEngine {
     for (const b of res.blocks ?? []) {
       const r = this.versions.rangeToCurrent(b.range, v, this.encoding);
       if (!r) continue;
-      blocks.push({ id: b.id, name: b.name ?? null, kind: b.kind, state: b.state, from: r.from, to: r.to, parent: b.parent ?? null, mixer: !!b.mixer });
+      blocks.push({ id: b.id, name: b.name ?? null, kind: b.kind, state: b.state, from: r.from, to: r.to, parent: b.parent ?? null, mixer: !!b.mixer, uses: b.uses ?? [] });
     }
     const controls = this.convertControls(res.controls ?? [], v);
     const meters: InlineMeter[] = [];
@@ -294,7 +296,8 @@ export class LcpEngine {
 
     // 評価する本文（成功したら「変更あり」の基準にする）
     const bodies: Record<string, string> = {};
-    for (const b of local) bodies[b.id] = state.sliceDoc(b.from, b.to);
+    const all = state.field(blocksField).blocks;
+    for (const b of all) if (b.parent === null) bodies[b.id] = blockSignature(state, b, all);
     this.opts.flash(view, local.map((b) => ({ from: b.from, to: b.to })));
 
     let res: Json;

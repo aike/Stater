@@ -2,7 +2,7 @@
 //!
 //! 構文エラーがあっても項目の境界を返せるよう、パーサとは独立に、トークン列の
 //! 括弧の深さだけを見て分割する。深さ 0 にある `tempo` / `entry` / `samples` / `let` / `fn` /
-//! `bus` / `state` を項目の先頭とみなし、次の項目の直前のトークンまでを 1 項目とする。
+//! `bus` / `state` / `def` を項目の先頭とみなし、次の項目の直前のトークンまでを 1 項目とする。
 
 use crate::lang::lexer::{LexError, Lexer, Token};
 
@@ -15,6 +15,8 @@ pub enum ItemKind {
     Fn,
     Bus,
     State,
+    /// `def lane`
+    Def,
 }
 
 impl ItemKind {
@@ -27,6 +29,7 @@ impl ItemKind {
             "fn" => ItemKind::Fn,
             "bus" => ItemKind::Bus,
             "state" => ItemKind::State,
+            "def" => ItemKind::Def,
             _ => return None,
         })
     }
@@ -40,6 +43,7 @@ impl ItemKind {
             ItemKind::Fn => "fn",
             ItemKind::Bus => "bus",
             ItemKind::State => "state",
+            ItemKind::Def => "def",
         }
     }
 }
@@ -83,6 +87,11 @@ pub fn outline(src: &str) -> Outline {
                 if let Some(kind) = ItemKind::from_keyword(word) {
                     let name = match kind {
                         ItemKind::Tempo | ItemKind::Entry | ItemKind::Samples => None,
+                        // `def lane 名前`
+                        ItemKind::Def => match (toks.get(i + 1).map(|n| &n.tok), toks.get(i + 2).map(|n| &n.tok)) {
+                            (Some(Token::Ident(l)), Some(Token::Ident(n))) if l == "lane" => Some(n.clone()),
+                            _ => None,
+                        },
                         _ => match toks.get(i + 1).map(|n| &n.tok) {
                             Some(Token::Ident(n)) => Some(n.clone()),
                             _ => None,

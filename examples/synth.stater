@@ -18,9 +18,26 @@
 //   glide: 0.08   mono のとき、前の音の高さから滑らかに移る秒数
 //
 // 和音の書き方はまだない。gate を長くして音を重ねると和音になる（dawn と pulse の pad）
+//
+// def lane 名前(引数 = 既定値, ...) { レーンの本体 }   レーンのひな形（language.md §4.5）
+//   ステートで lane 名前 / lane レーン名 = 名前(引数: 値) と書くと、そこに展開される
+//   def を書き換えたら、使っているステートを評価したときに反映される（def だけ評価しても音は変わらない）
+//   def の中のノブは全ステートで共有、呼ぶ側の引数に書いたノブはそのステートだけのもの
 
 tempo: 96
 entry: dawn
+
+// mono のベース。pulse と bloom で、音とリズムを変えて使う
+def lane bassline(notes = seq(a1, ~, a1, a2, ~, a1, ~, g1, f1, ~, f1, f2, ~, g1, ~, g2), step = 1/8, cutoff = 160) {
+    pattern: notes
+    rate: step
+    mono: true
+    glide: 0.05
+    gate: 0.9
+    voice {
+        synth.va(preset: bass, cutoff: cutoff, res: knob(0.35)) |> out
+    }
+}
 
 fn kick() {
     osc.sine(freq: 50)
@@ -85,16 +102,7 @@ state pulse {
         }
     }
 
-    lane bass {
-        pattern: seq(a1, ~, a1, a2, ~, a1, ~, g1, f1, ~, f1, f2, ~, g1, ~, g2)
-        rate: 1/8
-        mono: true
-        glide: 0.05
-        gate: 0.9
-        voice {
-            synth.va(preset: bass, cutoff: knob(160, 60..1200, exp), res: knob(0.35)) |> out
-        }
-    }
+    lane bass = bassline(cutoff: knob(160, 60..1200, exp))
 
     lane drums {
         pattern: beat("x... x... x... x..x")
@@ -144,6 +152,9 @@ state bloom {
             synth.va(preset: strings, osc2_oct: -1, cutoff: 900, level: 0.3) |> out
         }
     }
+
+    // 同じ def を、ゆっくりした音で
+    lane bass = bassline(notes: seq(a1, ~, ~, e1, f1, ~, ~, g1), step: 1/4, cutoff: 110)
 
     on loop_count >= 2 => fadeto(dawn, 4bars)
 }

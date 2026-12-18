@@ -127,7 +127,7 @@ fadeto(build, 8bars)
 予約語:
 
 ```
-state lane pattern voice bus fn let entry tempo loop_bars
+state lane pattern voice bus fn def let entry tempo loop_bars
 poly mono glide gate
 on goto fadeto loop_end bar immediate
 send out master true false and or not import
@@ -253,6 +253,62 @@ lane pad {
 
 `bus` はグローバルに定義され、どのステートのどのレーンからでも `send(バス名, 送り量)` で参照できる。ステートが切り替わってもバス自体（とその中の FX の内部状態、例えばリバーブのテール）は破棄されない。
 
+### 4.5 `def lane` 宣言（レーンのひな形）
+
+レーン全体（`pattern`・`rate`・ボイスの設定・`voice`、または連続モードのパイプライン）をステートの外で定義し、複数のステートで使う。マクロとして働き、**それを使うステートを評価したときに、その時点の文書の `def` で展開される**。
+
+```ebnf
+def_decl   := "def" "lane" identifier ("(" def_param ("," def_param)* ")")? "{" lane_body "}"
+def_param  := identifier ("=" def_value)?
+def_args   := "(" identifier ":" def_value ("," identifier ":" def_value)* ")"
+def_value  := pattern_expr | expr        // seq(...) などで始まればパターン、それ以外は式
+```
+
+```stater
+def lane bassline(notes = seq(a1, ~, a1, a2, ~, a1, g1, ~), step = 1/8, cutoff = 160) {
+    pattern: notes
+    rate: step
+    mono: true
+    voice { synth.va(preset: bass, cutoff: cutoff, res: knob(0.35)) |> out }
+}
+
+state groove {
+    lane bassline                                   // レーン名は bassline。引数は既定値
+}
+state drop {
+    lane bass = bassline(notes: seq(e1, ~, e1, e2), cutoff: knob(400, 60..1200, exp))
+    lane sub  = bassline(cutoff: 90)                // 同じ def を別の名前でもう 1 つ
+}
+```
+
+- ステートでの書き方は 2 通り。`lane 名前` / `lane 名前(...)` ならレーン名は def の名前、`lane レーン名 = 名前(...)` なら自分で付けた名前になる。`{ }` を書いたレーンは、今までどおりそのステートだけのレーン。
+- 引数は名前付きで渡し、渡さなかったものは既定値になる。既定値のない引数は必ず渡す。
+- 引数は、本体の式の中（`cutoff: cutoff`、`note.hz * ratio` など）と、レーンの設定（`pattern:` `rate:` `poly:` `mono:` `glide:` `gate:`）に書ける。`pattern:` には `seq(...)` などのパターンを、`rate:` には `1/16` などを渡す。パターンを渡した引数は式の中では使えない。
+- 展開は構文を読んだ後に行う（文字の置き換えではない）ので、引数の中の `,` や括弧で書き方が壊れることはない。
+
+**評価と反映のタイミング**
+
+- `def` を書き換えても、それだけでは音は変わらない。使っているステートを評価したときに、そのステートだけが新しい内容になる（鳴っているステートなら、ループの終わりで切り替わる。§7.2）。本番中に `def` を直し、ステートごとに試しながら広げられる。
+- `def` だけを評価（⌘↵）したときは、構文の確認だけで音は変わらない。エディタのログに、それを使っているステートが出る。
+- `def` を書き換えると、それを使っていて評価し直していないステートに「評価後に変更あり」の印が付く。
+
+**ノブ**
+
+- `def` の中に書いた `knob(...)` は、展開した全部のステートで共有する 1 つのノブ（ID は `def名.…`）。回すとすぐ、どのステートの音にも効く。
+- 呼ぶ側の引数に書いた `knob(...)` は、そのステートだけのノブ（ID は `ステート.レーン.引数名`）。
+- `beat(...)` とメーターも同じ。
+
+**`fn` との違い**
+
+| | 変更が届く範囲 | 使いどころ |
+|---|---|---|
+| `fn` | 評価すると、使っている全ステートにループの終わりで反映 | 音色の部品（パイプラインの一部） |
+| `def lane` | それを使うステートを評価したときだけ反映 | レーン全体のひな形 |
+
+**エラー**：存在しない `def`、知らない引数名、足りない引数、型の合わない引数（`rate:` に数値を渡すなど）は、呼び出し側の `lane ...` に波線が付く。`def` 自体に構文エラーがあれば、それを使うステートは評価できない。展開した後のエラー（エンジンの検証）は「state 'x' lane 'y' (def lane 'z')」のように def の名前を添えて知らせる。
+
+同じ def を同じ引数で使うレーンをステートをまたいで鳴らし続ける（作り直さない）最適化は、将来検討する（§10）。
+
 ---
 
 ## 5. State 定義
@@ -269,6 +325,7 @@ loop_bars_stmt  := "loop_bars" ":" integer
 
 ```ebnf
 lane_decl     := "lane" identifier "{" lane_body "}"
+               | "lane" identifier ("=" identifier)? def_args?     // def lane の呼び出し（§4.5）
 lane_body     := continuous_graph | triggered_body
 
 continuous_graph := pipeline
@@ -875,7 +932,7 @@ fadeto(build, 4bars)
 - 可変拍子（4/4 固定からの拡張）
 - サンプルスライシング（`sample(... , start:, end:)`）、タイムストレッチ／ピッチシフトの詳細制御
 - 複数ファイルへの分割と `import`
-- 同名レーンをまたいだクロスフェード時の「同一レーンは継続、差分のみフェード」という最適化（現状はステート全体を並行実行して等パワーミックスする単純なモデル）
+- 同名レーンをまたいだクロスフェード時の「同一レーンは継続、差分のみフェード」という最適化（現状はステート全体を並行実行して等パワーミックスする単純なモデル）。同じ `def lane` を同じ引数で展開したレーンは、この「同一レーン」の候補になる
 - ライブコマンドによるステートパラメータの一時的上書き（例: `set(build.tempo, 130)`）
 - エディタ連携の拡張（コントロール、ミュート、メーター、イベントハイライトなど。`docs/protocol.md` の L2 以降。構文エラーの表示とアクティブなステートの表示は実装済み）
 

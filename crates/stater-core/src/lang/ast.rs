@@ -132,6 +132,41 @@ pub struct Program {
     pub fns: Vec<FnDecl>,
     pub buses: Vec<BusDecl>,
     pub states: Vec<StateDecl>,
+    /// `def lane`（レーンのマクロ。lang/expand.rs で展開する。エンジンには渡らない）
+    pub def_lanes: Vec<DefLaneDecl>,
+}
+
+/// `def lane 名前(引数 = 既定値, ...) { レーンの本体 }`（language.md §4.5）
+#[derive(Debug, Clone)]
+pub struct DefLaneDecl {
+    pub name: String,
+    pub params: Vec<DefParam>,
+    /// 本体。引数を参照する式は `Expr::Ident(引数名)` のまま。`pattern:` `rate:` などに書いた引数は
+    /// 仮の値を入れ、`bound_settings` に記録する
+    pub body: LaneKind,
+    /// (設定の名前, 引数名)：`pattern: notes` なら ("pattern", "notes")
+    pub bound_settings: Vec<(String, String)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct DefParam {
+    pub name: String,
+    pub default: Option<DefArg>,
+}
+
+/// マクロの引数の値：式か、パターン（`seq(...)` など）
+#[derive(Debug, Clone)]
+pub enum DefArg {
+    Expr(Expr),
+    Pattern(PatternExpr),
+}
+
+/// ステートの中の `lane 名前` / `lane 名前(...)` / `lane レーン名 = 名前(...)`
+#[derive(Debug, Clone)]
+pub struct DefUse {
+    pub def: String,
+    pub args: Vec<(String, DefArg)>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +201,8 @@ pub struct StateDecl {
 pub struct LaneDecl {
     pub name: String,
     pub kind: LaneKind,
+    /// `def lane` から展開したレーンなら、その名前（エラーメッセージ用）
+    pub from_def: Option<String>,
     /// `lane` から閉じ括弧まで
     pub span: Span,
 }
@@ -180,6 +217,8 @@ pub enum LaneKind {
         opts: VoiceOpts,
         voice: Pipeline,
     },
+    /// `def lane` の呼び出し（展開前）。展開すると Continuous か Triggered になる
+    Use(DefUse),
 }
 
 /// トリガーレーンのボイスの管理

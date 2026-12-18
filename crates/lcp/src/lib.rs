@@ -48,6 +48,10 @@ pub struct Block {
     /// 拡張：ミキサーのトラック（ミュートでき、レベルメーターを持つ）。Stater ではレーンとバス
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub mixer: bool,
+    /// 拡張：このブロックが使っている定義のブロック（Stater ではステートが使う `def lane`）。
+    /// エディタは、ここに挙がったブロックが書き換えられたら、このブロックも「評価後に変更あり」にする
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub uses: Vec<String>,
 }
 
 /// §11.1

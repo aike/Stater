@@ -33,6 +33,7 @@ pub enum ItemDecl {
     Fn(FnDecl),
     Bus(BusDecl),
     State(StateDecl),
+    DefLane(DefLaneDecl),
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +53,8 @@ pub struct Block {
     pub samples: Vec<SampleRef>,
     /// ブロック内のメーター（`meter.level()` など）
     pub meters: Vec<MeterInfo>,
+    /// ステートが使っている `def lane` のブロック ID（def を書き換えたら「評価後に変更あり」にする）
+    pub uses: Vec<String>,
 }
 
 /// protocol.md §11.1 の Meter（本文中に書いたもの）
@@ -137,7 +140,7 @@ impl Block {
     pub fn role(&self) -> BlockRole {
         match self.kind {
             ItemKind::State | ItemKind::Bus => BlockRole::Player,
-            ItemKind::Fn | ItemKind::Let => BlockRole::Definition,
+            ItemKind::Fn | ItemKind::Let | ItemKind::Def => BlockRole::Definition,
             ItemKind::Tempo | ItemKind::Entry | ItemKind::Samples => BlockRole::Setup,
         }
     }
@@ -197,7 +200,7 @@ pub fn analyze(src: &str) -> Analysis {
             severity: Severity::Error,
             start: s.start,
             end: s.end,
-            message: "unexpected text outside of a top-level item (expected tempo, entry, samples, let, fn, bus or state)".into(),
+            message: "unexpected text outside of a top-level item (expected tempo, entry, samples, let, fn, def, bus or state)".into(),
             block_id: None,
         });
     }
@@ -272,10 +275,47 @@ pub fn analyze(src: &str) -> Analysis {
             }
         };
         let samples = find_samples(slice, item.start);
-        blocks.push(Block { id, name: item.name.clone(), kind: item.kind, start: item.start, end: item.end, decl, lanes, controls, samples, meters });
+        blocks.push(Block { id, name: item.name.clone(), kind: item.kind, start: item.start, end: item.end, decl, lanes, controls, samples, meters, uses: vec![] });
     }
 
+    expand_defs(&mut blocks, &mut diagnostics);
     Analysis { blocks, diagnostics }
+}
+
+/// ステートの `lane 名前(...)` を、今の文書の `def lane` で展開する（language.md §4.5）
+fn expand_defs(blocks: &mut [Block], diagnostics: &mut Vec<Diag>) {
+    let mut defs: HashMap<String, DefLaneDecl> = HashMap::new();
+    let mut def_ids: HashMap<String, String> = HashMap::new();
+    for b in blocks.iter() {
+        if let Some(ItemDecl::DefLane(d)) = &b.decl {
+            defs.insert(d.name.clone(), d.clone());
+            def_ids.insert(d.name.clone(), b.id.clone());
+        } else if let (ItemKind::Def, Some(n)) = (b.kind, &b.name) {
+            // 構文エラーのある def も、どのステートが使っているかは分かるようにする
+            def_ids.entry(n.clone()).or_insert_with(|| b.id.clone());
+        }
+    }
+    for b in blocks.iter_mut() {
+        let Some(ItemDecl::State(st)) = &mut b.decl else { continue };
+        let used = crate::lang::expand::used_defs(st);
+        b.uses = used.iter().filter_map(|n| def_ids.get(n).cloned()).collect();
+        if let Some(broken) = used.iter().find(|n| def_ids.contains_key(*n) && !defs.contains_key(*n)) {
+            let span = st.lanes.iter().find(|l| matches!(&l.kind, LaneKind::Use(u) if &u.def == broken)).map(|l| l.span).unwrap_or_default();
+            diagnostics.push(Diag {
+                severity: Severity::Error,
+                start: span.start,
+                end: span.end,
+                message: format!("def lane '{}' has errors; fix it first", broken),
+                block_id: Some(b.id.clone()),
+            });
+            b.decl = None;
+            continue;
+        }
+        if let Err((span, message)) = crate::lang::expand::expand_state(st, &defs) {
+            diagnostics.push(Diag { severity: Severity::Error, start: span.start, end: span.end, message, block_id: Some(b.id.clone()) });
+            b.decl = None;
+        }
+    }
 }
 
 /// ノブに ID を付け、位置を文書全体の位置に直し、一覧を作る。
@@ -305,6 +345,12 @@ impl KnobCtx<'_> {
                             self.pattern(pattern, &prefix, &lane.name);
                             self.pipeline(voice, &prefix);
                         }
+                        // 呼び出し側の引数のノブは、このステートのもの（ID は `ステート.レーン.引数`）
+                        LaneKind::Use(u) => {
+                            for (k, v) in &mut u.args {
+                                self.def_arg(v, &prefix, k, &lane.name);
+                            }
+                        }
                     }
                 }
                 for oc in &mut st.on_clauses {
@@ -319,8 +365,33 @@ impl KnobCtx<'_> {
                 let prefix = f.name.clone();
                 self.pipeline(&mut f.body, &prefix);
             }
+            // def の中のノブは、展開した全部のステートで共有する 1 つのノブ（ID は `def名.…`）
+            ItemDecl::DefLane(d) => {
+                d.span = d.span.shifted(self.offset);
+                let prefix = d.name.clone();
+                for p in &mut d.params {
+                    if let Some(v) = &mut p.default {
+                        self.def_arg(v, &prefix, &p.name, &d.name);
+                    }
+                }
+                match &mut d.body {
+                    LaneKind::Continuous(p) => self.pipeline(p, &prefix),
+                    LaneKind::Triggered { pattern, voice, .. } => {
+                        self.pattern(pattern, &prefix, &d.name);
+                        self.pipeline(voice, &prefix);
+                    }
+                    LaneKind::Use(_) => {}
+                }
+            }
             ItemDecl::Let(l) => self.forbid(&mut l.value, "knob() cannot be used in let; write it where the value is used"),
             ItemDecl::Tempo(_) | ItemDecl::Entry(_) | ItemDecl::Samples(_) => {}
+        }
+    }
+
+    fn def_arg(&mut self, v: &mut DefArg, prefix: &str, param: &str, lane: &str) {
+        match v {
+            DefArg::Expr(e) => self.expr(e, &format!("{}.{}", prefix, param), param),
+            DefArg::Pattern(p) => self.pattern(p, prefix, lane),
         }
     }
 
@@ -511,6 +582,7 @@ fn extract(kind: ItemKind, p: Program) -> Option<ItemDecl> {
         ItemKind::Fn => ItemDecl::Fn(p.fns.into_iter().next()?),
         ItemKind::Bus => ItemDecl::Bus(p.buses.into_iter().next()?),
         ItemKind::State => ItemDecl::State(p.states.into_iter().next()?),
+        ItemKind::Def => ItemDecl::DefLane(p.def_lanes.into_iter().next()?),
     })
 }
 
@@ -597,7 +669,7 @@ impl Session {
             }
         }
 
-        let mut program = Program { tempo: 120.0, entry: None, sample_dirs: vec![], lets: vec![], fns: vec![], buses: vec![], states: vec![] };
+        let mut program = Program { tempo: 120.0, entry: None, sample_dirs: vec![], lets: vec![], fns: vec![], buses: vec![], states: vec![], def_lanes: vec![] };
         for (_, d) in items {
             match d {
                 ItemDecl::Tempo(t) => program.tempo = t,
@@ -607,6 +679,8 @@ impl Session {
                 ItemDecl::Fn(f) => program.fns.push(f),
                 ItemDecl::Bus(b) => program.buses.push(b),
                 ItemDecl::State(s) => program.states.push(s),
+                // def lane はステートの中で展開済み。エンジンには渡さない
+                ItemDecl::DefLane(_) => {}
             }
         }
 

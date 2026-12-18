@@ -13,6 +13,8 @@ export interface BlockView {
   parent: string | null;
   /** ミキサーのトラック（Stater ではレーンとバス）。ミュートでき、レベルメーターを持つ */
   mixer: boolean;
+  /** このブロックが使っている定義のブロック（Stater ではステートが使う def lane）。書き換えたら「変更あり」 */
+  uses: string[];
 }
 
 interface BlocksValue {
@@ -51,11 +53,21 @@ export const setBlockStates = StateEffect.define<Record<string, BlockView["state
 export const markEvaluated = StateEffect.define<Record<string, string>>();
 export const clearBlocks = StateEffect.define<null>();
 
+/** 「変更あり」の判定に使う本文：ブロック自身と、使っている定義のブロック（def lane）の本文 */
+export function blockSignature(state: EditorState, b: BlockView, blocks: BlockView[]): string {
+  let s = state.sliceDoc(b.from, b.to);
+  for (const id of b.uses) {
+    const d = blocks.find((x) => x.id === id && x.parent === null);
+    s += "\u0000" + (d ? state.sliceDoc(d.from, d.to) : "");
+  }
+  return s;
+}
+
 function computeModified(state: EditorState, blocks: BlockView[], evaluated: Map<string, string>): Set<string> {
   const out = new Set<string>();
   for (const b of blocks) {
     const ev = evaluated.get(b.id);
-    if (ev !== undefined && ev !== state.sliceDoc(b.from, b.to)) out.add(b.id);
+    if (ev !== undefined && ev !== blockSignature(state, b, blocks)) out.add(b.id);
   }
   return out;
 }
