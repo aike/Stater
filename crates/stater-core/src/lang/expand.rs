@@ -14,10 +14,122 @@ use crate::lang::lexer::TimeUnit;
 /// プログラム全体の `def lane` を、すべてのステートで展開する（ファイルをそのまま鳴らすとき）
 pub fn expand_program(p: &mut Program) -> Result<(), String> {
     let defs: HashMap<String, DefLaneDecl> = p.def_lanes.iter().map(|d| (d.name.clone(), d.clone())).collect();
+    let lets: HashMap<String, Expr> = p.lets.iter().map(|l| (l.name.clone(), l.value.clone())).collect();
     for st in &mut p.states {
         expand_state(st, &defs).map_err(|(_, m)| m)?;
+        resolve_names(st, &lets).map_err(|(_, m)| m)?;
     }
     Ok(())
+}
+
+// ---- パターンの中の let の名前（language.md §5.2.2） ----
+
+/// ステートのパターンが使っている let の名前
+pub fn used_names(st: &StateDecl) -> Vec<String> {
+    fn items(it: &[PatItem], out: &mut Vec<String>) {
+        for i in it {
+            match i {
+                PatItem::Name(n, _) if !out.contains(n) => out.push(n.clone()),
+                PatItem::Pack(inner, _) => items(inner, out),
+                _ => {}
+            }
+        }
+    }
+    fn pattern(p: &PatternExpr, out: &mut Vec<String>) {
+        match p {
+            PatternExpr::Pending { items: it, .. } => items(it, out),
+            PatternExpr::Prob(_, inner) => pattern(inner, out),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for l in &st.lanes {
+        if let LaneKind::Triggered { pattern: p, .. } = &l.kind {
+            pattern(p, &mut out);
+        }
+    }
+    out
+}
+
+/// パターンの中の let の名前を値に置き換える
+pub fn resolve_names(st: &mut StateDecl, lets: &HashMap<String, Expr>) -> Result<(), (Span, String)> {
+    fn pattern(p: &mut PatternExpr, lets: &HashMap<String, Expr>) -> Result<(), (Span, String)> {
+        match p {
+            PatternExpr::Pending { choice, items } => {
+                let toks = resolve_items(items, lets)?;
+                *p = if *choice { PatternExpr::Choice(toks) } else { PatternExpr::Seq(toks) };
+                Ok(())
+            }
+            PatternExpr::Prob(_, inner) => pattern(inner, lets),
+            _ => Ok(()),
+        }
+    }
+    for l in &mut st.lanes {
+        if let LaneKind::Triggered { pattern: p, .. } = &mut l.kind {
+            pattern(p, lets)?;
+        }
+    }
+    Ok(())
+}
+
+/// パターンの要素を値に。名前は let から引く（音・音のリスト・和音）
+pub fn resolve_items(items: &[PatItem], lets: &HashMap<String, Expr>) -> Result<Vec<PatternToken>, (Span, String)> {
+    let mut out = Vec::new();
+    for i in items {
+        match i {
+            PatItem::Tok(t) => out.push(*t),
+            PatItem::Notes(n) => out.extend(n.iter().map(|m| PatternToken::Pitch(Pitch { midi: *m }))),
+            PatItem::Name(n, span) => match lookup(n, *span, lets)? {
+                LetNotes::Chord(c) => out.push(PatternToken::Chord(c)),
+                LetNotes::List(ns) => out.extend(ns.iter().map(|m| PatternToken::Pitch(Pitch { midi: *m }))),
+            },
+            PatItem::Pack(inner, span) => {
+                let mut notes = Vec::new();
+                for j in inner {
+                    match j {
+                        PatItem::Notes(n) => notes.extend(n),
+                        PatItem::Name(n, sp) => match lookup(n, *sp, lets)? {
+                            LetNotes::Chord(c) => notes.extend(c.pitches().map(|p| p.midi)),
+                            LetNotes::List(ns) => notes.extend(ns),
+                        },
+                        _ => {}
+                    }
+                }
+                let c = Chord::new(&notes).ok_or((*span, format!("a chord can hold at most {CHORD_MAX} notes")))?;
+                out.push(PatternToken::Chord(c));
+            }
+        }
+    }
+    Ok(out)
+}
+
+enum LetNotes {
+    List(Vec<i32>),
+    Chord(Chord),
+}
+
+fn lookup(name: &str, span: Span, lets: &HashMap<String, Expr>) -> Result<LetNotes, (Span, String)> {
+    let Some(v) = lets.get(name) else {
+        return Err((span, format!("unknown name '{name}' in a pattern (define it with let, e.g. let {name} = <c4'maj>)")));
+    };
+    fn notes(e: &Expr, out: &mut Vec<i32>) -> bool {
+        match e {
+            Expr::Pitch(p) => out.push(p.midi),
+            Expr::Chord(c) => out.extend(c.pitches().map(|p| p.midi)),
+            Expr::List(items) => return items.iter().all(|x| notes(x, out)),
+            _ => return false,
+        }
+        true
+    }
+    if let Expr::Chord(c) = v {
+        return Ok(LetNotes::Chord(*c));
+    }
+    let mut ns = Vec::new();
+    if notes(v, &mut ns) {
+        Ok(LetNotes::List(ns))
+    } else {
+        Err((span, format!("'{name}' is not notes or a chord; a let used in a pattern must be a note (c4), a list ([e4, g#4], c4'm7, scale(...)) or a chord (<...>)")))
+    }
 }
 
 /// ステートの中の呼び出しを展開する。エラーは (レーンの位置, メッセージ)

@@ -18,6 +18,8 @@ pub enum Token {
     Time(f64, TimeUnit),
     Rate(u32, u32),
     Pitch { letter: char, accidental: i8, octave: i32 },
+    /// `c4'm7`：音名＋オクターブ ' 和音の種類
+    ChordSym { letter: char, accidental: i8, octave: i32, quality: String },
     MidiNote(u8),
     Tilde, // ~ rest
 
@@ -356,7 +358,23 @@ impl<'a> Lexer<'a> {
         while matches!(self.peek_ch(), Some(b'a'..=b'z') | Some(b'A'..=b'Z') | Some(b'0'..=b'9') | Some(b'_')) {
             self.advance();
         }
-        let word = std::str::from_utf8(&self.src[start..self.pos]).unwrap().to_string();
+        let mut word = std::str::from_utf8(&self.src[start..self.pos]).unwrap().to_string();
+        // g#4：# のシャープ（s と同じ）
+        if word.len() == 1
+            && matches!(word.as_bytes()[0].to_ascii_lowercase(), b'a'..=b'g')
+            && self.peek_ch() == Some(b'#')
+            && matches!(self.peek_ch_at(1), Some(b'0'..=b'9') | Some(b'-'))
+        {
+            self.advance();
+            let o = self.pos;
+            if self.peek_ch() == Some(b'-') {
+                self.advance();
+            }
+            while matches!(self.peek_ch(), Some(b'0'..=b'9')) {
+                self.advance();
+            }
+            word = format!("{}s{}", word, std::str::from_utf8(&self.src[o..self.pos]).unwrap());
+        }
 
         match word.as_str() {
             "true" => return Ok(Token::True),
@@ -368,6 +386,20 @@ impl<'a> Lexer<'a> {
         }
 
         if let Some(tok) = try_pitch(&word) {
+            // c4'm7：和音の種類（英数字と #）
+            if self.peek_ch() == Some(b'\'') {
+                self.advance();
+                let q = self.pos;
+                while matches!(self.peek_ch(), Some(b'a'..=b'z') | Some(b'A'..=b'Z') | Some(b'0'..=b'9') | Some(b'#')) {
+                    self.advance();
+                }
+                let quality = std::str::from_utf8(&self.src[q..self.pos]).unwrap().to_string();
+                if quality.is_empty() {
+                    return Err(LexError { message: format!("{word}': write the chord after ', e.g. {word}'maj or {word}'m7"), line, pos: 0 });
+                }
+                let Token::Pitch { letter, accidental, octave } = tok else { unreachable!() };
+                return Ok(Token::ChordSym { letter, accidental, octave, quality });
+            }
             return Ok(tok);
         }
         if let Some(tok) = try_midi(&word) {

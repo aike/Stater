@@ -36,3 +36,18 @@ test("def lane and its use", () => {
   assert.deepEqual(kinds("def lane bassline(cutoff = 160) {").slice(0, 3), ["def:definitionKeyword", "lane:definitionKeyword", "bassline:typeName"]);
   assert.deepEqual(kinds("lane bass = bassline(cutoff: 90)").slice(0, 4), ["lane:definitionKeyword", "bass:typeName", "=:operator", "bassline:variableName.function"]);
 });
+
+test("chords and scales", () => {
+  assert.deepEqual(kinds("seq(<a2, a3'm7>, c4'7#9)"), [
+    "seq:variableName.function", "(:bracket", "<:operator", "a2:atom", ",:separator", "a3'm7:atom", ">:operator", ",:separator", "c4'7#9:atom", "):bracket",
+  ]);
+  assert.deepEqual(kinds("choice(scale(a3, minor))").slice(0, 3), ["choice:variableName.function", "(:bracket", "scale:variableName.function"]);
+});
+
+test("sharps and let chords", () => {
+  assert.deepEqual(kinds("let jimihen_code = <[e4, g#4, d5, g5]>"), [
+    "let:keyword", "jimihen_code:variableName", "=:operator", "<:operator", "[:bracket", "e4:atom", ",:separator", "g#4:atom", ",:separator",
+    "d5:atom", ",:separator", "g5:atom", "]:bracket", ">:operator",
+  ]);
+  assert.deepEqual(kinds("c4foo b2"), ["c4foo:variableName", "b2:atom"]);
+});

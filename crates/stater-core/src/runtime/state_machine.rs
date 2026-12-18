@@ -103,10 +103,15 @@ impl KeysView {
 fn keys_range(pattern: &PatternExpr, node: &NodeExpr) -> (i32, i32, Vec<i32>) {
     fn notes(p: &PatternExpr, out: &mut Vec<i32>) {
         match p {
-            PatternExpr::Seq(t) | PatternExpr::Choice(t) => out.extend(t.iter().filter_map(|t| match t {
-                PatternToken::Pitch(p) => Some(p.midi),
-                _ => None,
-            })),
+            PatternExpr::Seq(t) | PatternExpr::Choice(t) => {
+                for t in t {
+                    match t {
+                        PatternToken::Pitch(p) => out.push(p.midi),
+                        PatternToken::Chord(c) => out.extend(c.pitches().map(|p| p.midi)),
+                        _ => {}
+                    }
+                }
+            }
             PatternExpr::Prob(_, inner) => notes(inner, out),
             _ => {}
         }
@@ -761,38 +766,45 @@ fn process_instance(
                         let tok = t.pattern.step_value(t.step_index, rng);
                         t.step_index += 1;
                         t.next_step_at += t.step_samples;
-                        if !matches!(tok, PatternToken::Rest) {
+                        // このステップで鳴らす音（和音なら全部。mono では一番高い音だけ）
+                        let mut notes = [None; CHORD_MAX];
+                        let count = match tok {
+                            PatternToken::Rest => 0,
+                            PatternToken::Pitch(p) => {
+                                notes[0] = Some(p);
+                                1
+                            }
+                            PatternToken::Chord(c) if t.opts.mono => {
+                                notes[0] = Some(c.highest());
+                                1
+                            }
+                            PatternToken::Chord(c) => {
+                                let mut n = 0;
+                                for (slot, p) in notes.iter_mut().zip(c.pitches()) {
+                                    *slot = Some(p);
+                                    n += 1;
+                                }
+                                n
+                            }
+                            PatternToken::Hit | PatternToken::Num(_) => 1,
+                        };
+                        for &pitch in &notes[..count] {
                             let voice_gain = match tok {
                                 PatternToken::Num(v) if t.auto_vel => v as f32,
                                 _ => 1.0,
-                            };
-                            let mut env = globals.clone();
-                            match tok {
-                                PatternToken::Pitch(p) => {
-                                    env.insert("note".to_string(), EnvVal::Pitch(p));
-                                    env.insert("vel".to_string(), EnvVal::Num(1.0));
-                                }
-                                PatternToken::Hit => {
-                                    env.insert("vel".to_string(), EnvVal::Num(1.0));
-                                }
-                                PatternToken::Num(v) => {
-                                    env.insert("vel".to_string(), EnvVal::Num(v));
-                                }
-                                PatternToken::Rest => unreachable!(),
-                            }
-                            let gate = (t.step_samples * t.opts.gate).max(1.0) as u64;
-                            let midi = match tok {
-                                PatternToken::Pitch(p) => Some(p.midi),
-                                _ => None,
                             };
                             let vel = match tok {
                                 PatternToken::Num(v) => v as f32,
                                 _ => 1.0,
                             };
-                            let hz = match tok {
-                                PatternToken::Pitch(p) => Some(p.hz()),
-                                _ => None,
-                            };
+                            let mut env = globals.clone();
+                            if let Some(p) = pitch {
+                                env.insert("note".to_string(), EnvVal::Pitch(p));
+                            }
+                            env.insert("vel".to_string(), EnvVal::Num(if let PatternToken::Num(v) = tok { v } else { 1.0 }));
+                            let gate = (t.step_samples * t.opts.gate).max(1.0) as u64;
+                            let midi = pitch.map(|p| p.midi);
+                            let hz = pitch.map(|p| p.hz());
                             // mono：押したままの前の音があれば、それに次の音を渡す（レガート）
                             let clock = t.clock;
                             let handed = t.opts.mono

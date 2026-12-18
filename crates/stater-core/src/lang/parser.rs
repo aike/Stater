@@ -3,7 +3,7 @@ use std::fmt;
 use crate::lang::ast::*;
 use crate::lang::lexer::{pitch_to_midi, Lexer, SpannedToken, TimeUnit, Token};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ParseError {
     pub message: String,
     pub line: usize,
@@ -292,13 +292,17 @@ impl Parser {
                 self.advance();
                 Ok(Pitch { midi: pitch_to_midi(letter, accidental, octave) })
             }
+            Token::MidiNote(n) => {
+                self.advance();
+                Ok(Pitch { midi: n as i32 })
+            }
             other => Err(self.err(format!("expected a note like c2, found {:?}", other))),
         }
     }
 
     /// マクロの引数の値：パターン関数（`seq(...)` など）ならパターン、それ以外は式
     fn parse_def_arg(&mut self) -> PResult<DefArg> {
-        let is_pattern = matches!(self.peek(), Token::Ident(n) if matches!(n.as_str(), "seq" | "choice" | "euclidean" | "prob" | "beat"))
+        let is_pattern = matches!(self.peek(), Token::Ident(n) if matches!(n.as_str(), "seq" | "choice" | "euclidean" | "prob" | "beat" | "chords"))
             && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Token::LParen));
         if is_pattern {
             Ok(DefArg::Pattern(self.parse_pattern_expr()?))
@@ -380,6 +384,12 @@ impl Parser {
         }
         self.expect(Token::RBrace)?;
         Ok(StateDecl { name, tempo, loop_bars, lanes, on_clauses })
+    }
+
+    /// `start` から直前のトークンまでのエラー
+    fn err_from(&self, start: usize) -> ParseError {
+        let prev = &self.toks[self.pos.saturating_sub(1)];
+        ParseError { message: String::new(), line: prev.line, start, end: prev.end.max(start + 1) }
     }
 
     fn span_from(&self, start: usize) -> Span {
@@ -529,8 +539,8 @@ impl Parser {
         let name = self.expect_ident()?;
         self.expect(Token::LParen)?;
         let result = match name.as_str() {
-            "seq" => PatternExpr::Seq(self.parse_pattern_token_list()?),
-            "choice" => PatternExpr::Choice(self.parse_pattern_token_list()?),
+            "seq" => self.parse_pattern_items(false)?,
+            "choice" => self.parse_pattern_items(true)?,
             "euclidean" => {
                 let hits = self.parse_int()? as u32;
                 self.expect(Token::Comma)?;
@@ -543,6 +553,7 @@ impl Parser {
                 };
                 PatternExpr::Euclidean { hits, steps, rotate }
             }
+            "chords" => self.parse_chords()?,
             "prob" => {
                 let p = self.parse_number()?;
                 self.expect(Token::Comma)?;
@@ -590,17 +601,177 @@ impl Parser {
         Ok(PatternExpr::Beat(Box::new(BeatExpr { id: String::new(), steps, groups, name, span: self.span_from(start), value_span })))
     }
 
-    fn parse_pattern_token_list(&mut self) -> PResult<Vec<PatternToken>> {
-        let mut out = vec![];
+    /// seq / choice の中身。`let` の名前があれば、置き換えを後に回す（PatternExpr::Pending）
+    fn parse_pattern_items(&mut self, choice: bool) -> PResult<PatternExpr> {
+        let mut items = vec![];
         while !matches!(self.peek(), Token::RParen) {
-            out.push(self.parse_pattern_token()?);
+            self.parse_pattern_item(&mut items, false)?;
             if matches!(self.peek(), Token::Comma) {
                 self.advance();
             } else {
                 break;
             }
         }
-        Ok(out)
+        Ok(match crate::lang::expand::resolve_items(&items, &Default::default()) {
+            Ok(toks) if !has_names(&items) => {
+                if choice {
+                    PatternExpr::Choice(toks)
+                } else {
+                    PatternExpr::Seq(toks)
+                }
+            }
+            _ => PatternExpr::Pending { choice, items },
+        })
+    }
+
+    /// パターンの要素を 1 つ読む。`notes_only` は `<...>` と `[...]` の中（音・リスト・名前だけ）
+    fn parse_pattern_item(&mut self, out: &mut Vec<PatItem>, notes_only: bool) -> PResult<()> {
+        if let Some(notes) = self.parse_note_list()? {
+            // c4'm7 と scale(...) は音のリスト：1 音ずつ並べる
+            out.push(PatItem::Notes(notes));
+            return Ok(());
+        }
+        match self.peek().clone() {
+            Token::Lt if !notes_only => out.push(self.parse_chord_pack()?),
+            Token::LBracket => {
+                // [e4, g#4, c4'm7]：音のリスト
+                self.advance();
+                while !matches!(self.peek(), Token::RBracket) {
+                    self.parse_pattern_item(out, true)?;
+                    if matches!(self.peek(), Token::Comma) {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(Token::RBracket)?;
+            }
+            Token::Ident(n) if n != "x" => {
+                let t = &self.toks[self.pos];
+                out.push(PatItem::Name(n, Span { start: t.start, end: t.end }));
+                self.advance();
+            }
+            Token::Pitch { .. } | Token::MidiNote(_) if notes_only => out.push(PatItem::Notes(vec![self.expect_pitch()?.midi])),
+            _ if notes_only => return Err(self.err("only notes go here: e4, g#4, c4'm7, scale(...), [...] or a let name")),
+            _ => out.push(PatItem::Tok(self.parse_pattern_token()?)),
+        }
+        Ok(())
+    }
+
+    /// 音のリストになるもの：`c4'm7` か `scale(a3, minor, octaves: 2)`。それ以外なら None（読み進めない）
+    fn parse_note_list(&mut self) -> PResult<Option<Vec<i32>>> {
+        match self.peek().clone() {
+            Token::ChordSym { letter, accidental, octave, quality } => {
+                let notes = crate::lang::harmony::chord_notes(pitch_to_midi(letter, accidental, octave), &quality).map_err(|m| self.err(m))?;
+                self.advance();
+                Ok(Some(notes))
+            }
+            Token::Ident(n) if n == "scale" && matches!(self.peek_at(1), Token::LParen) => {
+                self.advance();
+                self.advance();
+                let root_err = self.err("scale() starts with the root note, e.g. scale(a3, minor)");
+                let root = self.expect_pitch().map_err(|_| root_err)?.midi;
+                self.expect(Token::Comma)?;
+                let name_err = self.err("scale() needs a scale name, e.g. scale(a3, minor)");
+                let name = self.expect_ident().map_err(|_| name_err)?;
+                let s = crate::lang::harmony::scale(&name).map_err(|m| ParseError { message: m, ..self.err("") });
+                let mut octaves = 1;
+                while matches!(self.peek(), Token::Comma) {
+                    self.advance();
+                    match (self.peek().clone(), self.peek_at(1).clone()) {
+                        (Token::Ident(k), Token::Colon) if k == "octaves" => {
+                            self.advance();
+                            self.advance();
+                            let n = self.parse_int()?;
+                            if !(1..=8).contains(&n) {
+                                return Err(self.err("octaves: must be 1 to 8"));
+                            }
+                            octaves = n as u32;
+                        }
+                        (Token::RParen, _) => break,
+                        _ => return Err(self.err("unknown scale() argument (expected octaves: n)")),
+                    }
+                }
+                self.expect(Token::RParen)?;
+                // 名前の誤りは、引数を読み終えてから（位置は名前の後ろ）
+                s?;
+                Ok(Some(crate::lang::harmony::scale_notes(root, &name, octaves).unwrap()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `<c4'm7>`、`<a2, a3'm7>`、`<[e4, g#4]>`、`<chord_name, a2>`：同時に鳴らす 1 つの和音
+    fn parse_chord_pack(&mut self) -> PResult<PatItem> {
+        let start = self.toks[self.pos].start;
+        self.expect(Token::Lt)?;
+        let mut items = vec![];
+        loop {
+            if matches!(self.peek(), Token::Lt) {
+                return Err(self.err("a chord <...> cannot hold another <...>; list the notes instead"));
+            }
+            self.parse_pattern_item(&mut items, true).map_err(|e| {
+                if e.message.starts_with("only notes go here") {
+                    ParseError { message: "a chord <...> holds notes, chord names (c4'm7), scale(...), lists [...] or let names, separated by commas".into(), ..e }
+                } else {
+                    e
+                }
+            })?;
+            match self.peek() {
+                Token::Comma => self.advance(),
+                Token::Gt => {
+                    self.advance();
+                    break;
+                }
+                _ => return Err(self.err("expected ',' or '>' to close the chord")),
+            };
+        }
+        let span = Span { start, end: self.toks[self.pos - 1].end };
+        if has_names(&items) {
+            return Ok(PatItem::Pack(items, span));
+        }
+        let notes: Vec<i32> = items.iter().flat_map(|i| if let PatItem::Notes(n) = i { n.clone() } else { vec![] }).collect();
+        let chord = Chord::new(&notes).ok_or_else(|| ParseError { message: format!("a chord can hold at most {CHORD_MAX} notes"), ..self.err_from(start) })?;
+        Ok(PatItem::Tok(PatternToken::Chord(chord)))
+    }
+
+    /// `chords("Am7 D7 | Gmaj7 ~", octave: 3)`：1 和音で 1 ステップ（`~` は休み、`|` は読み飛ばす）
+    fn parse_chords(&mut self) -> PResult<PatternExpr> {
+        let Token::Str(text) = self.peek().clone() else {
+            return Err(self.err("chords() needs a string of chord names, e.g. chords(\"Am7 D7 Gmaj7\")"));
+        };
+        let str_err = self.err("");
+        self.advance();
+        let mut octave = 3;
+        while matches!(self.peek(), Token::Comma) {
+            self.advance();
+            match (self.peek().clone(), self.peek_at(1).clone()) {
+                (Token::Ident(k), Token::Colon) if k == "octave" => {
+                    self.advance();
+                    self.advance();
+                    let neg = matches!(self.peek(), Token::Minus);
+                    if neg {
+                        self.advance();
+                    }
+                    let n = self.parse_int()? as i32;
+                    octave = if neg { -n } else { n };
+                }
+                (Token::RParen, _) => break,
+                _ => return Err(self.err("unknown chords() argument (expected octave: n)")),
+            }
+        }
+        let mut steps = vec![];
+        for w in text.split_whitespace().filter(|w| *w != "|") {
+            let notes = crate::lang::harmony::parse_chord_word(w, octave).map_err(|m| ParseError { message: m, ..str_err.clone() })?;
+            steps.push(match notes {
+                None => PatternToken::Rest,
+                Some(n) => PatternToken::Chord(Chord::new(&n).unwrap()),
+            });
+        }
+        if steps.is_empty() {
+            return Err(ParseError { message: "chords() is empty".into(), ..str_err });
+        }
+        Ok(PatternExpr::Seq(steps))
     }
 
     fn parse_pattern_token(&mut self) -> PResult<PatternToken> {
@@ -1002,6 +1173,14 @@ impl Parser {
                 self.advance();
                 Ok(Expr::Rate(n, d))
             }
+            // 和音の名前と scale() は音のリスト、<...> は和音（let の値に。§5.2.2）
+            Token::ChordSym { .. } => Ok(notes_expr(&self.parse_note_list()?.unwrap())),
+            Token::Ident(n) if n == "scale" && matches!(self.peek_at(1), Token::LParen) => Ok(notes_expr(&self.parse_note_list()?.unwrap())),
+            Token::Lt => match self.parse_chord_pack()? {
+                PatItem::Tok(PatternToken::Chord(c)) => Ok(Expr::Chord(c)),
+                PatItem::Pack(_, _) => Err(self.err("a chord in let holds notes, not names")),
+                _ => unreachable!(),
+            },
             Token::LBracket => {
                 self.advance();
                 let mut items = vec![];
@@ -1051,4 +1230,12 @@ impl Parser {
             other => Err(self.err(format!("unexpected token {:?} in expression", other))),
         }
     }
+}
+
+fn has_names(items: &[PatItem]) -> bool {
+    items.iter().any(|i| matches!(i, PatItem::Name(..) | PatItem::Pack(..)))
+}
+
+fn notes_expr(notes: &[i32]) -> Expr {
+    Expr::List(notes.iter().map(|m| Expr::Pitch(Pitch { midi: *m })).collect())
 }

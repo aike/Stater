@@ -289,7 +289,16 @@ pub fn analyze(src: &str) -> Analysis {
 fn expand_defs(blocks: &mut [Block], diagnostics: &mut Vec<Diag>) {
     let mut defs: HashMap<String, DefLaneDecl> = HashMap::new();
     let mut def_ids: HashMap<String, String> = HashMap::new();
+    // パターンで使える let（音・リスト・和音）
+    let mut lets: HashMap<String, Expr> = HashMap::new();
+    let mut let_ids: HashMap<String, String> = HashMap::new();
     for b in blocks.iter() {
+        if let Some(ItemDecl::Let(l)) = &b.decl {
+            lets.insert(l.name.clone(), l.value.clone());
+            let_ids.insert(l.name.clone(), b.id.clone());
+        } else if let (ItemKind::Let, Some(n)) = (b.kind, &b.name) {
+            let_ids.entry(n.clone()).or_insert_with(|| b.id.clone());
+        }
         if let Some(ItemDecl::DefLane(d)) = &b.decl {
             defs.insert(d.name.clone(), d.clone());
             def_ids.insert(d.name.clone(), b.id.clone());
@@ -315,6 +324,19 @@ fn expand_defs(blocks: &mut [Block], diagnostics: &mut Vec<Diag>) {
             continue;
         }
         if let Err((span, message)) = crate::lang::expand::expand_state(st, &defs) {
+            diagnostics.push(Diag { severity: Severity::Error, start: span.start, end: span.end, message, block_id: Some(b.id.clone()) });
+            b.decl = None;
+            continue;
+        }
+        // パターンの中の let の名前：使っている let も評価の対象にし、その時点の値で置き換える
+        for n in crate::lang::expand::used_names(st) {
+            if let Some(id) = let_ids.get(&n) {
+                if !b.uses.contains(id) {
+                    b.uses.push(id.clone());
+                }
+            }
+        }
+        if let Err((span, message)) = crate::lang::expand::resolve_names(st, &lets) {
             diagnostics.push(Diag { severity: Severity::Error, start: span.start, end: span.end, message, block_id: Some(b.id.clone()) });
             b.decl = None;
         }
@@ -345,9 +367,14 @@ impl KnobCtx<'_> {
                     lanes.push(LaneInfo { id: prefix.clone(), name: lane.name.clone(), start: lane.span.start, end: lane.span.end });
                     match &mut lane.kind {
                         LaneKind::Continuous(p) => self.pipeline(p, &prefix),
-                        LaneKind::Triggered { pattern, voice, keys, .. } => {
+                        LaneKind::Triggered { pattern, voice, keys, opts, .. } => {
                             self.pattern(pattern, &prefix, &lane.name);
                             self.keys(pattern, keys, &prefix);
+                            if opts.mono && has_chord(pattern) {
+                                // 「lane 名前」の部分に出す
+                                let head = Span { start: lane.span.start, end: lane.span.start + 5 + lane.name.len() };
+                                self.warnings.push((head, "mono lane plays only the highest note of each chord <...>".into()));
+                            }
                             self.pipeline(voice, &prefix);
                         }
                         // 呼び出し側の引数のノブは、このステートのもの（ID は `ステート.レーン.引数`）
@@ -402,9 +429,10 @@ impl KnobCtx<'_> {
             match p {
                 // def の引数で渡すパターン（仮の空の seq）は分からない
                 PatternExpr::Seq(t) if t.is_empty() => None,
-                PatternExpr::Seq(t) | PatternExpr::Choice(t) => Some(t.iter().any(|t| matches!(t, PatternToken::Pitch(_)))),
+                PatternExpr::Seq(t) | PatternExpr::Choice(t) => Some(t.iter().any(|t| matches!(t, PatternToken::Pitch(_) | PatternToken::Chord(_)))),
                 PatternExpr::Prob(_, inner) => pitched(inner),
                 PatternExpr::Euclidean { .. } | PatternExpr::Beat(_) => Some(false),
+                PatternExpr::Pending { .. } => None,
             }
         }
         if pitched(pattern) == Some(false) {
@@ -457,6 +485,7 @@ impl KnobCtx<'_> {
                 });
             }
             PatternExpr::Prob(_, inner) => self.pattern(inner, prefix, lane),
+            PatternExpr::Pending { items, .. } => shift_items(items, self.offset),
             _ => {}
         }
     }
@@ -747,5 +776,26 @@ impl Session {
             }
         }
         fallback.first().and_then(|id| analysis.block(id))
+    }
+}
+
+fn has_chord(p: &PatternExpr) -> bool {
+    match p {
+        PatternExpr::Seq(t) | PatternExpr::Choice(t) => t.iter().any(|t| matches!(t, PatternToken::Chord(_))),
+        PatternExpr::Prob(_, inner) => has_chord(inner),
+        _ => false,
+    }
+}
+
+fn shift_items(items: &mut [PatItem], offset: usize) {
+    for i in items {
+        match i {
+            PatItem::Name(_, span) => *span = span.shifted(offset),
+            PatItem::Pack(inner, span) => {
+                *span = span.shifted(offset);
+                shift_items(inner, offset);
+            }
+            _ => {}
+        }
     }
 }

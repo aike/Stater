@@ -270,6 +270,20 @@ pub enum PatternExpr {
     Choice(Vec<PatternToken>),
     Prob(f64, Box<PatternExpr>),
     Beat(Box<BeatExpr>),
+    /// `let` の名前を含む seq / choice。ステートを評価するときに名前を値に置き換え、Seq / Choice になる
+    Pending { choice: bool, items: Vec<PatItem> },
+}
+
+/// 名前を置き換える前のパターンの要素
+#[derive(Debug, Clone)]
+pub enum PatItem {
+    Tok(PatternToken),
+    /// 音のリスト：1 音ずつ並ぶ
+    Notes(Vec<i32>),
+    /// `let` の名前（音・音のリスト・和音）
+    Name(String, Span),
+    /// 名前を含む `<...>`
+    Pack(Vec<PatItem>, Span),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -278,6 +292,47 @@ pub enum PatternToken {
     Hit,
     Rest,
     Num(f64),
+    /// `<...>`：同時に鳴らす音（低い順、重なりなし）
+    Chord(Chord),
+}
+
+/// 和音の音の数の上限
+pub const CHORD_MAX: usize = 16;
+
+/// 同時に鳴らす音。パターンの値はオーディオスレッドで毎ステップ複製するので、固定長にしてある
+#[derive(Clone, Copy, PartialEq)]
+pub struct Chord {
+    notes: [i16; CHORD_MAX],
+    len: u8,
+}
+
+impl Chord {
+    /// 低い順に並べ、重なりを除く。多すぎれば None
+    pub fn new(midi: &[i32]) -> Option<Chord> {
+        let mut v: Vec<i32> = midi.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        if v.is_empty() || v.len() > CHORD_MAX {
+            return None;
+        }
+        let mut notes = [0i16; CHORD_MAX];
+        for (n, m) in notes.iter_mut().zip(&v) {
+            *n = *m as i16;
+        }
+        Some(Chord { notes, len: v.len() as u8 })
+    }
+    pub fn pitches(&self) -> impl Iterator<Item = Pitch> + '_ {
+        self.notes[..self.len as usize].iter().map(|m| Pitch { midi: *m as i32 })
+    }
+    pub fn highest(&self) -> Pitch {
+        Pitch { midi: self.notes[self.len as usize - 1] as i32 }
+    }
+}
+
+impl std::fmt::Debug for Chord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.pitches().map(|p| p.midi)).finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -345,6 +400,8 @@ pub enum Expr {
     UnaryNot(Box<Expr>),
     Neg(Box<Expr>),
     Knob(Box<KnobExpr>),
+    /// `<...>`：同時に鳴らす和音（`let` の値として。§5.2.2）
+    Chord(Chord),
 }
 
 #[derive(Debug, Clone, Copy)]

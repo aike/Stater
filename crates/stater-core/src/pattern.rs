@@ -26,6 +26,8 @@ impl CompiledPattern {
                 _ => CompiledPattern::Beat(Arc::new(BeatCell::new(&b.steps))),
             },
             PatternExpr::Seq(toks) => CompiledPattern::Seq(toks.clone()),
+            // 名前はステートを評価する前に置き換えてある（残っていれば鳴らさない）
+            PatternExpr::Pending { .. } => CompiledPattern::Seq(vec![]),
             PatternExpr::Choice(toks) => CompiledPattern::Choice(toks.clone()),
             PatternExpr::Euclidean { hits, steps, rotate } => {
                 CompiledPattern::Euclidean(euclidean_bools(*hits as usize, *steps as usize, *rotate as usize))

@@ -91,6 +91,10 @@ lane bass {
 
 See `docs/language.md` §5.1.3 and §8.8, and `examples/synth.stater`.
 
+## Chords and scales
+
+A chord name such as `c4'm7` (root note, `'`, chord type) is a list of notes: `seq(c4'm7)` plays them one by one, `choice(c4'm7)` picks one each step. `<...>` packs notes into one chord played together: `seq(<a3'm7>, <a2, d3'7>)`. `scale(a3, minor, octaves: 2)` is the notes of a scale, and `chords("Am7 D7 | Gmaj7")` writes a chord progression, one chord per step. `[e4, g#4]` is a list of notes, and `let` can name notes, lists and chords for use in patterns: `let jimihen_code = <[e4, g#4, d5, g5]>` then `seq(jimihen_code, ~)`. See `docs/language.md` §5.2.2.
+
 ## Reusable lanes (`def lane`)
 
 `def lane name(param = default, ...) { ... }` defines a whole lane (pattern, rate, voice settings and voice) once; a state uses it with `lane name`, `lane name(param: value)` or `lane mylane = name(...)`. It is a macro: a state picks up the def's current text when that state is evaluated, so editing a def changes nothing until you evaluate the states that use them (they get the "edited" mark). Knobs inside the def are one shared knob; knobs passed as arguments belong to that state. Patterns can be passed as arguments. See `docs/language.md` §4.5.

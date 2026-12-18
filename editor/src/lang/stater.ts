@@ -11,7 +11,7 @@ const KEYWORDS = new Set(["let", "on", "tempo", "entry", "samples", "loop_bars",
 const TRANSITIONS = new Set(["goto", "fadeto"]);
 const ATOMS = new Set(["true", "false", "out", "immediate", "loop_end", "bar", "lin", "exp", "oneshot", "loop"]);
 const NAMESPACES = new Set(["osc", "filter", "eg", "fx", "lfo", "meter", "synth"]);
-const BUILTINS = new Set(["knob", "beat", "seq", "euclidean", "sample", "gain", "pan", "send", "random", "choose", "prob"]);
+const BUILTINS = new Set(["knob", "beat", "seq", "euclidean", "sample", "gain", "pan", "send", "random", "choose", "prob", "choice", "chords", "scale"]);
 const SPECIAL = new Set(["loop_count", "elapsed", "vel", "note", "step"]);
 const TIME_UNITS = /^(bars|bar|beats|beat|steps|step|ms|s)\b/;
 
@@ -80,6 +80,9 @@ export const staterParser: StreamParser<StaterState> = {
     if (stream.eat(",")) return "separator";
     if (stream.eat(".")) return "punctuation";
     if (stream.eat(":")) return "punctuation";
+
+    // 音名（g#4）と和音の名前（c4'm7）はまとめて 1 つの音として塗る
+    if (stream.match(/^[a-gA-G](#|s|b)?-?\d+(?:'[A-Za-z0-9#]*|(?![A-Za-z0-9_]))/)) return "atom";
 
     const m = stream.match(/^[A-Za-z_][A-Za-z0-9_]*/) as RegExpMatchArray | null;
     if (m) {

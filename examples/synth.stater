@@ -19,7 +19,12 @@
 //
 // meter.keys()  pattern の後ろに付けると、鳴っている音を鍵盤で光らせる（点はパターンに出てくる音）
 //
-// 和音の書き方はまだない。gate を長くして音を重ねると和音になる（dawn と pulse の pad）
+// 和音とスケール（language.md §5.2.2）
+//   c4'm7               和音の音のリスト。seq(c4'm7) は 1 音ずつ並ぶアルペジオ、choice(c4'm7) は 4 音から選ぶ
+//   <c4'm7> <a2, a3'm7> 同時に鳴らす 1 つの和音
+//   scale(a3, minor)    スケールの音のリスト（octaves: 2 で 2 オクターブ）
+//   chords("Am F C G")  コード進行。1 和音で 1 ステップ
+//   gate を長くして音を重ねても和音になる（dawn の pad）
 //
 // def lane 名前(引数 = 既定値, ...) { レーンの本体 }   レーンのひな形（language.md §4.5）
 //   ステートで lane 名前 / lane レーン名 = 名前(引数: 値) と書くと、そこに展開される
@@ -77,20 +82,18 @@ state pulse {
     loop_bars: 4
 
     lane pad {
-        // 3 音を 1/16 ずつずらして押し、長い gate で重ねる（ストラム風の和音）
-        pattern: seq(a3, c4, e4, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~,
-                     f3, a3, c4, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~,
-                     c3, e3, g3, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~,
-                     g3, b3, d4, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~)
-        rate: 1/16
-        gate: 14
+        // コード進行：1 小節に 1 和音
+        pattern: chords("Am F C G") |> meter.keys()
+        rate: 1/1
+        gate: 0.9
         voice {
             synth.va(preset: warm_pad, cutoff: knob(700, 200..4000, exp), level: 0.3) |> out
         }
     }
 
     lane arp {
-        pattern: seq(a4, e5, c5, e5, a4, e5, c5, e5, f4, c5, a4, c5, g4, d5, b4, d5) |> meter.keys()
+        // 和音の音を 1 音ずつ並べたアルペジオ
+        pattern: seq(a4'm, e5, f4'maj, c5, c4'maj, e5, g4'maj, d5) |> meter.keys()
         rate: 1/16
         gate: 0.5
         voice {

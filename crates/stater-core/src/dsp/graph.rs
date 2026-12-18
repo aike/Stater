@@ -162,7 +162,7 @@ pub fn try_const(expr: &Expr, env: &Env, tempo: f64) -> Option<f64> {
                 _ => None,
             }
         }
-        Expr::Node(_) => None,
+        Expr::Node(_) | Expr::Chord(_) => None,
         Expr::BinOp(l, op, r) => {
             let lv = try_const(l, env, tempo)?;
             let rv = try_const(r, env, tempo)?;
