@@ -47,10 +47,13 @@ cargo run --release -- examples/demo.stater --no-status
 | `⇧↵` | カーソル行に重なるブロックを評価 |
 | `⌘⇧↵` | 文書全体を評価 |
 | `⌘L` | ライブコマンド欄へ（`fadeto(build, 8bars)` など。`↑` `↓` で履歴、`Esc` で戻る） |
+| `⌘M` / `⌘⇧M` | カーソルのあるレーンをミュート／ソロ（20ms のフェード） |
 | `⌘.` / `⌘⇧.` | 停止（hush） / 残響も含めて即時停止（panic） |
 
+ノブ：数値を書く場所に `knob(値, 最小..最大, exp)` と書く（例：`cutoff: knob(800, 100..5000, exp)`）。一度評価すれば、回すとすぐ音が変わり、値はテキストに書き戻される。`docs/language.md` §6.1 と `examples/knobs.stater` を参照。
+
 構文エラーは入力中に波線で示される。左端の帯はブロックの状態（緑：反映済み、黄の点滅：ループの終わりで反映待ち、
-赤：エラー、縞：評価後に変更あり）を表す。
+赤：エラー、灰：ミュート中のレーン、縞：評価後に変更あり）を表す。
 
 ## プロジェクト構成
 
@@ -68,7 +71,7 @@ crates/stater-core/   言語＋DSP＋ランタイム（ライブラリ。入出�
 crates/stater/        `stater` バイナリ（CLI、cpal によるオーディオ出力、notify によるファイル監視、ステータス行、`--serve` の lcp サーバー）
 editor/               専用ライブコーディングエディタ lceditor（Tauri + TypeScript）
 docs/language.md      言語仕様書
-docs/protocol.md      エディタ⇔エンジンのプロトコル（L1 とライブコマンドを実装済み）
+docs/protocol.md      エディタ⇔エンジンのプロトコル（L1、ライブコマンド、L2〔ノブ、ミュートとソロ〕を実装済み）
 docs/editor.md        エディタの仕様
 examples/             .stater のサンプル
 ```

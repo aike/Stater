@@ -29,12 +29,16 @@ pub enum AudioCmd {
         program: stater_core::lang::ast::Program,
         ticket: u64,
         start_candidates: Vec<String>,
+        control_values: Vec<(String, f64)>,
         base_dir: Option<PathBuf>,
         reply: Sender<Result<EvalOutcome, String>>,
     },
     Exec { call: TransitionCall, reply: Sender<Result<String, String>> },
     Hush(f64),
     Panic,
+    SetControl { id: String, value: f64 },
+    Mute { lane: String, muted: bool },
+    Solo(Option<String>),
     Query { reply: Sender<Snapshot> },
 }
 
@@ -172,6 +176,9 @@ struct Server {
     /// 最後の評価が失敗したブロック
     failed: HashSet<String>,
     active: Option<String>,
+    /// ミュート中のレーンとソロ中のレーン（エンジンと同じ内容。状態の表示用）
+    muted: HashSet<String>,
+    solo: Option<String>,
 }
 
 impl Server {
@@ -188,6 +195,8 @@ impl Server {
             pending: HashMap::new(),
             failed: HashSet::new(),
             active: None,
+            muted: HashSet::new(),
+            solo: None,
         }
     }
 
@@ -219,11 +228,11 @@ impl Server {
                         "engine": { "name": "stater", "version": env!("CARGO_PKG_VERSION"), "language": "stater", "fileExtensions": [".stater"] },
                         "positionEncoding": "utf-8",
                         "capabilities": {
-                            "analyze": true, "blocks": true, "controls": false, "controlFeedback": false,
+                            "analyze": true, "blocks": true, "controls": true, "controlFeedback": false,
                             "meters": [], "highlights": false, "completion": false, "hover": false, "inlineValues": false,
                             // 反映のタイミングは言語の規則で決まる（再生中のステートの構造変更はループの終わり、on 節は小節頭）
                             "quantize": [],
-                            "commands": true, "mute": false
+                            "commands": true, "mute": true
                         },
                         "session": { "id": self.session_id }
                     }),
@@ -231,16 +240,18 @@ impl Server {
                 out.push(self.block_state_notification());
                 out
             }
-            ClientMessage::DocAnalyze { id, doc_version, text, .. } => {
+            ClientMessage::DocAnalyze { id, doc_version, text, path } => {
                 self.set_doc(doc_version, &text);
+                let mut diagnostics = self.parse_diagnostics(doc_version);
+                diagnostics.extend(self.sample_diagnostics(doc_version, path.as_deref(), None));
                 vec![lcp::ok(
                     id,
                     json!({
                         "docVersion": doc_version,
                         "blocks": self.blocks_json(),
-                        "controls": [],
+                        "controls": self.controls_json(None),
                         "meters": [],
-                        "diagnostics": self.parse_diagnostics(doc_version),
+                        "diagnostics": diagnostics,
                     }),
                 )]
             }
@@ -270,12 +281,7 @@ impl Server {
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 let _ = self.cmd_tx.send(AudioCmd::Query { reply: tx });
                 let snap = rx.recv_timeout(REPLY_TIMEOUT).ok();
-                let blocks: Vec<Value> = self
-                    .analysis
-                    .blocks
-                    .iter()
-                    .map(|b| json!({ "id": b.id, "state": self.block_state(b) }))
-                    .collect();
+                let blocks: Vec<Value> = self.blocks_json().into_iter().map(|b| json!({ "id": b.id, "state": b.state })).collect();
                 vec![lcp::ok(
                     id,
                     json!({
@@ -289,8 +295,35 @@ impl Server {
                 )]
             }
             ClientMessage::Ping { id, .. } => vec![lcp::ok(id, json!({ "engineTime": self.started.elapsed().as_secs_f64() }))],
-            // コントロールは L2。受け取っても何もしない（通知なので応答もしない）
-            ClientMessage::ControlSet { .. } => vec![],
+            // 通知なので応答しない
+            ClientMessage::ControlSet { id, value, .. } => {
+                if let Some(v) = value.as_f64() {
+                    let _ = self.cmd_tx.send(AudioCmd::SetControl { id, value: v });
+                }
+                vec![]
+            }
+            ClientMessage::BlockMute { id, block_id, muted, .. } => {
+                if !self.is_lane(&block_id) {
+                    return vec![lcp::err(id, code::UNKNOWN_BLOCK, format!("'{}' is not a lane (mute works per lane)", block_id), json!({}))];
+                }
+                if muted {
+                    self.muted.insert(block_id.clone());
+                } else {
+                    self.muted.remove(&block_id);
+                }
+                let _ = self.cmd_tx.send(AudioCmd::Mute { lane: block_id, muted });
+                vec![lcp::ok(id, json!({})), self.block_state_notification()]
+            }
+            ClientMessage::BlockSolo { id, block_id, .. } => {
+                if let Some(b) = &block_id {
+                    if !self.is_lane(b) {
+                        return vec![lcp::err(id, code::UNKNOWN_BLOCK, format!("'{}' is not a lane (solo works per lane)", b), json!({}))];
+                    }
+                }
+                self.solo = block_id.clone();
+                let _ = self.cmd_tx.send(AudioCmd::Solo(block_id));
+                vec![lcp::ok(id, json!({})), self.block_state_notification()]
+            }
         }
     }
 
@@ -341,6 +374,7 @@ impl Server {
             program: prepared.program,
             ticket,
             start_candidates: prepared.start_candidates,
+            control_values: prepared.control_values,
             base_dir,
             reply: tx,
         });
@@ -388,12 +422,16 @@ impl Server {
                         "evalId": eval_id,
                         "scheduled": scheduled,
                         "diagnostics": [],
-                        "controls": [],
+                        "controls": self.controls_json(Some(&targets)),
                     }),
                 )];
                 if let Some(s) = &outcome.started {
                     self.active = Some(s.clone());
                     out.push(log_msg("info", format!("started state '{}'", s)));
+                }
+                // 見つからないサンプルは無音になる（演奏は止めない）。評価したときにエラーとして知らせる
+                for d in self.sample_diagnostics(doc_version, path.as_deref(), Some(&targets)) {
+                    out.push(log_msg("error", d.message));
                 }
                 if outcome.applied_now {
                     out.push(json!({ "type": "eval/applied", "evalId": eval_id, "blockIds": targets, "atBeat": outcome.at_beat }));
@@ -458,11 +496,31 @@ impl Server {
         }
     }
 
+    fn is_lane(&self, id: &str) -> bool {
+        self.analysis.blocks.iter().any(|b| b.lanes.iter().any(|l| l.id == id))
+    }
+
+    fn lane_state(&self, parent: &session::Block, lane: &session::LaneInfo) -> BlockState {
+        let audible = match &self.solo {
+            Some(s) => s == &lane.id,
+            None => !self.muted.contains(&lane.id),
+        };
+        if !audible {
+            BlockState::Muted
+        } else {
+            match self.block_state(parent) {
+                BlockState::Live => BlockState::Live,
+                BlockState::Pending => BlockState::Pending,
+                _ => BlockState::Idle,
+            }
+        }
+    }
+
+    /// トップレベルのブロックと、その子（レーン）。子は `parent` を持つ
     fn blocks_json(&self) -> Vec<lcp::Block> {
-        self.analysis
-            .blocks
-            .iter()
-            .map(|b| lcp::Block {
+        let mut out = Vec::new();
+        for b in &self.analysis.blocks {
+            out.push(lcp::Block {
                 id: b.id.clone(),
                 name: b.name.clone(),
                 range: Range { from: b.start, to: b.end },
@@ -472,14 +530,91 @@ impl Server {
                     session::BlockRole::Setup => BlockKind::Setup,
                 },
                 state: self.block_state(b),
+                parent: None,
+            });
+            for l in &b.lanes {
+                out.push(lcp::Block {
+                    id: l.id.clone(),
+                    name: Some(l.name.clone()),
+                    range: Range { from: l.start, to: l.end },
+                    kind: BlockKind::Player,
+                    state: self.lane_state(b, l),
+                    parent: Some(b.id.clone()),
+                });
+            }
+        }
+        out
+    }
+
+    /// 文書のコントロール（`only` を指定したら、そのブロックのものだけ）
+    fn controls_json(&self, only: Option<&[String]>) -> Vec<lcp::Control> {
+        self.analysis
+            .blocks
+            .iter()
+            .filter(|b| only.is_none_or(|ids| ids.contains(&b.id)))
+            .flat_map(|b| b.controls.iter())
+            .map(|c| lcp::Control {
+                id: c.id.clone(),
+                block_id: c.block_id.clone(),
+                kind: lcp::ControlKind::Knob,
+                range: Range { from: c.start, to: c.end },
+                value_range: Range { from: c.value_start, to: c.value_end },
+                value: c.value,
+                min: c.min,
+                max: c.max,
+                curve: match c.curve {
+                    stater_core::lang::ast::KnobCurve::Lin => lcp::Curve::Lin,
+                    stater_core::lang::ast::KnobCurve::Exp => lcp::Curve::Exp,
+                },
+                step: c.step,
+                precision: c.precision,
+                unit: None,
+                label: Some(c.label.clone()),
             })
             .collect()
     }
 
     /// 拡張（protocol.md §6.4）：ブロックの状態が変わったときの通知
     fn block_state_notification(&self) -> Value {
-        let blocks: Vec<Value> = self.analysis.blocks.iter().map(|b| json!({ "id": b.id, "state": self.block_state(b) })).collect();
-        json!({ "type": "block/state", "docVersion": self.doc_version, "blocks": blocks })
+        let blocks: Vec<Value> = self.blocks_json().into_iter().map(|b| json!({ "id": b.id, "state": b.state })).collect();
+        json!({ "type": "block/state", "docVersion": self.doc_version, "blocks": blocks, "solo": self.solo })
+    }
+
+    /// `sample("...")` のファイルがなければ警告を作る。探し方はエンジン（`BuildCtx::load_sample`）と同じで、
+    /// 文書のフォルダからの相対パス、次にエンジンの作業フォルダからのパス
+    fn sample_diagnostics(&self, doc_version: u64, doc_path: Option<&str>, only: Option<&[String]>) -> Vec<Diagnostic> {
+        let base = doc_path.and_then(|p| std::path::Path::new(p).parent());
+        let mut out = Vec::new();
+        for b in self.analysis.blocks.iter().filter(|b| only.is_none_or(|ids| ids.contains(&b.id))) {
+            for s in &b.samples {
+                let candidates: Vec<PathBuf> = base.map(|d| d.join(&s.path)).into_iter().chain([PathBuf::from(&s.path)]).collect();
+                let found = candidates.iter().find(|p| p.is_file());
+                let problem = match found {
+                    None => {
+                        let looked = candidates.first().map(|p| absolute(p)).unwrap_or_default();
+                        let hint = if base.is_none() { " — save the document so relative paths resolve from its folder" } else { "" };
+                        Some(format!("sample not found: '{}' (looked for {}){}; it will be silent", s.path, looked, hint))
+                    }
+                    // 評価のときだけ中身も読む（入力のたびには読まない）
+                    Some(p) if only.is_some() => stater_core::wav::load_wav(&p.to_string_lossy())
+                        .err()
+                        .map(|e| format!("cannot load sample '{}': {}; it will be silent", s.path, e)),
+                    Some(_) => None,
+                };
+                if let Some(message) = problem {
+                    out.push(Diagnostic {
+                        severity: Severity::Warning,
+                        range: Range { from: s.start, to: s.end },
+                        doc_version: Some(doc_version),
+                        message,
+                        code: None,
+                        source: DiagSource::Parse,
+                        block_id: Some(b.id.clone()),
+                    });
+                }
+            }
+        }
+        out
     }
 
     fn parse_diagnostics(&self, doc_version: u64) -> Vec<Diagnostic> {
@@ -500,6 +635,10 @@ fn to_lcp_diag(d: &session::Diag, doc_version: u64, source: DiagSource) -> Diagn
         source,
         block_id: d.block_id.clone(),
     }
+}
+
+fn absolute(p: &std::path::Path) -> String {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string()
 }
 
 fn log_msg(level: &str, message: String) -> Value {

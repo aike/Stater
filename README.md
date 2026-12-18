@@ -46,10 +46,13 @@ Nothing plays at first. `⌘↵` evaluates the block under the cursor (a `state`
 | `⇧↵` | evaluate the block(s) touching the current line |
 | `⌘⇧↵` | evaluate the whole document |
 | `⌘L` | live command field (`fadeto(build, 8bars)` etc.; `↑` `↓` history, `Esc` back) |
+| `⌘M` / `⌘⇧M` | mute / solo the lane at the cursor (20 ms fade) |
 | `⌘.` / `⌘⇧.` | hush / panic (also cuts reverb tails) |
 
+Knobs: write `knob(value, min..max, exp)` wherever a number goes (e.g. `cutoff: knob(800, 100..5000, exp)`). Evaluate once, then turning the knob changes the sound immediately and writes the value back into the text. See `docs/language.md` §6.1 and `examples/knobs.stater`.
+
 Syntax errors are underlined while you type. The bar on the left shows each block's state (green: applied,
-blinking yellow: waiting for the loop end, red: error, striped: edited since it was evaluated).
+blinking yellow: waiting for the loop end, red: error, grey: muted lane, striped: edited since it was evaluated).
 
 ## Project layout
 
@@ -67,7 +70,7 @@ crates/stater-core/   language + DSP + runtime (library, no I/O)
 crates/stater/        the `stater` binary: CLI, cpal audio output, notify file watching, status line, `--serve` lcp server
 editor/               lceditor, the dedicated live-coding editor (Tauri + TypeScript)
 docs/language.md      language specification
-docs/protocol.md      editor <-> engine protocol (L1 and live commands implemented)
+docs/protocol.md      editor <-> engine protocol (L1, live commands and L2 — knobs, mute/solo — implemented)
 docs/editor.md        editor specification
 examples/             .stater examples
 ```

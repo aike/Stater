@@ -176,12 +176,17 @@ fn handle_cmd(engine: &mut runtime::Engine, cmd: AudioCmd, status_bar: &StatusBa
             Ok(_) => status_bar.log("stater: reloaded"),
             Err(e) => status_bar.log(&format!("stater: reload rejected, keeping previous program: {}", e)),
         },
-        AudioCmd::Eval { program, ticket, start_candidates, base_dir, reply } => {
+        AudioCmd::Eval { program, ticket, start_candidates, control_values, base_dir, reply } => {
             if let Some(dir) = base_dir {
                 engine.set_base_dir(dir);
             }
-            let _ = reply.send(engine.apply_eval(&program, ticket, &start_candidates));
+            let _ = reply.send(engine.apply_eval(&program, ticket, &start_candidates, &control_values));
         }
+        AudioCmd::SetControl { id, value } => {
+            engine.set_control(&id, value);
+        }
+        AudioCmd::Mute { lane, muted } => engine.set_mute(&lane, muted),
+        AudioCmd::Solo(lane) => engine.set_solo(lane),
         AudioCmd::Exec { call, reply } => {
             let _ = reply.send(engine.exec_command(call));
         }

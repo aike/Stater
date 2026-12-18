@@ -90,3 +90,64 @@ fn live_command_parses() {
     assert!(parse_command("goto(drop, bar)").is_ok());
     assert!(parse_command("goto(drop) extra").is_err());
 }
+
+#[test]
+fn knobs_get_path_ids_and_document_positions() {
+    let src = "// 日本語\nstate intro {\n  lane pad {\n    osc.saw(freq: 110)\n      |> filter.lowpass(cutoff: knob(800, 100..5000, exp))\n      |> gain(knob(0.25, step: 0.05))\n      |> out\n  }\n}\n";
+    let a = analyze(src);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    let b = a.block("intro").unwrap();
+    assert_eq!(b.lanes[0].id, "intro.pad");
+    assert!(src[b.lanes[0].start..b.lanes[0].end].starts_with("lane pad"));
+    let ids: Vec<_> = b.controls.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["intro.pad.filter.lowpass.cutoff", "intro.pad.gain.0"]);
+    let c = &b.controls[0];
+    assert_eq!(&src[c.start..c.end], "knob(800, 100..5000, exp)");
+    assert_eq!(&src[c.value_start..c.value_end], "800");
+    assert_eq!((c.min, c.max, c.precision, c.label.as_str()), (100.0, 5000.0, 0, "cutoff"));
+    assert_eq!(b.controls[1].precision, 2);
+    assert_eq!(b.controls[1].label, "gain");
+}
+
+#[test]
+fn knob_ids_do_not_shift_when_another_knob_is_added() {
+    let before = "state s {\n lane l {\n  osc.saw(freq: 110) |> gain(knob(0.5)) |> out\n }\n}\n";
+    let after = before.replace("osc.saw(freq: 110)", "osc.saw(freq: knob(110, 50..500))");
+    let ids = |src: &str| analyze(src).block("s").unwrap().controls.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(before), ["s.l.gain.0"]);
+    assert_eq!(ids(&after), ["s.l.osc.saw.freq", "s.l.gain.0"]);
+}
+
+#[test]
+fn knob_errors() {
+    let bad = |src: &str| {
+        let a = analyze(src);
+        a.diagnostics.first().map(|d| d.message.clone()).unwrap_or_default()
+    };
+    assert!(bad("let x = knob(0.5)\n").contains("let"));
+    assert!(bad("state s {\n lane l { osc.saw(freq: knob(800)) |> out }\n}\n").contains("range"));
+    assert!(bad("state s {\n lane l { osc.saw(freq: knob(9000, 100..5000)) |> out }\n}\n").contains("outside"));
+    assert!(bad("state s {\n lane l { osc.saw(freq: knob(x)) |> out }\n}\n").contains("number literal"));
+}
+
+#[test]
+fn examples_analyze_without_diagnostics() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "stater") {
+            let a = analyze(&std::fs::read_to_string(&path).unwrap());
+            assert!(a.diagnostics.is_empty(), "{}: {:?}", path.display(), a.diagnostics);
+        }
+    }
+}
+
+#[test]
+fn sample_paths_are_reported_with_positions() {
+    let src = "// サンプル\nfn clap {\n  sample(\"samples/claps/clap01.wav\", mode: oneshot, gain: 0.8) |> out\n}\n";
+    let a = analyze(src);
+    let s = &a.block("clap").unwrap().samples;
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].path, "samples/claps/clap01.wav");
+    assert_eq!(&src[s[0].start..s[0].end], "\"samples/claps/clap01.wav\"");
+}

@@ -238,7 +238,13 @@ impl Parser {
         Ok(StateDecl { name, tempo, loop_bars, lanes, on_clauses })
     }
 
+    fn span_from(&self, start: usize) -> Span {
+        let prev = &self.toks[self.pos.saturating_sub(1)];
+        Span { start, end: prev.end }
+    }
+
     fn parse_lane_decl(&mut self) -> PResult<LaneDecl> {
+        let start = self.toks[self.pos].start;
         self.advance(); // lane
         let name = self.expect_ident()?;
         self.expect(Token::LBrace)?;
@@ -265,7 +271,7 @@ impl Parser {
             LaneKind::Continuous(pipeline)
         };
         self.expect(Token::RBrace)?;
-        Ok(LaneDecl { name, kind })
+        Ok(LaneDecl { name, kind, span: self.span_from(start) })
     }
 
     fn parse_rate_literal(&mut self) -> PResult<(u32, u32)> {
@@ -437,6 +443,109 @@ impl Parser {
             vec![]
         };
         Ok(NodeExpr { namespace, name, args, line })
+    }
+
+    /// 符号付きの数値リテラル。値と位置を返す
+    fn parse_signed_number(&mut self) -> PResult<(f64, Span)> {
+        let start = self.toks[self.pos].start;
+        let v = self.parse_number()?;
+        Ok((v, self.span_from(start)))
+    }
+
+    /// `knob(value[, min..max][, lin|exp][, step: n][, name: id][, curve: lin|exp])`
+    fn parse_knob(&mut self) -> PResult<Expr> {
+        let start = self.toks[self.pos].start;
+        self.advance(); // knob
+        self.expect(Token::LParen)?;
+        if !matches!(self.peek(), Token::Int(_) | Token::Float(_) | Token::Minus) {
+            return Err(self.err("knob() needs a number literal as its first argument (the value the knob writes back)"));
+        }
+        let (value, value_span) = self.parse_signed_number()?;
+        let mut range: Option<(f64, f64)> = None;
+        let mut curve = KnobCurve::Lin;
+        let mut step = None;
+        let mut name = None;
+        let mut positional = 1;
+        while matches!(self.peek(), Token::Comma) {
+            self.advance();
+            if matches!(self.peek(), Token::RParen) {
+                break; // 末尾のカンマ
+            }
+            if let (Token::Ident(key), Token::Colon) = (self.peek().clone(), self.peek_at(1).clone()) {
+                self.advance();
+                self.advance();
+                match key.as_str() {
+                    "curve" => curve = self.parse_knob_curve()?,
+                    "step" => {
+                        let (s, _) = self.parse_signed_number()?;
+                        if s <= 0.0 {
+                            return Err(self.err("knob step must be positive"));
+                        }
+                        step = Some(s);
+                    }
+                    "name" => name = Some(self.expect_ident()?),
+                    other => return Err(self.err(format!("unknown knob argument '{}' (expected curve, step or name)", other))),
+                }
+                continue;
+            }
+            match positional {
+                1 if !matches!(self.peek(), Token::Ident(_)) => {
+                    let (lo, _) = self.parse_signed_number()?;
+                    if !(matches!(self.peek(), Token::Dot) && matches!(self.peek_at(1), Token::Dot)) {
+                        return Err(self.err("expected a range like 100..5000"));
+                    }
+                    self.advance();
+                    self.advance();
+                    let (hi, _) = self.parse_signed_number()?;
+                    range = Some((lo, hi));
+                    positional = 2;
+                }
+                1 | 2 => {
+                    curve = self.parse_knob_curve()?;
+                    positional = 3;
+                }
+                _ => return Err(self.err("too many arguments to knob()")),
+            }
+        }
+        self.expect(Token::RParen)?;
+        let span = self.span_from(start);
+        let (min, max) = match range {
+            Some(r) => r,
+            None if (0.0..=1.0).contains(&value) => (0.0, 1.0),
+            None => {
+                return Err(ParseError {
+                    message: "knob() needs a range (e.g. knob(800, 100..5000)) when the value is outside 0..1".into(),
+                    line: self.toks[self.pos.saturating_sub(1)].line,
+                    start: span.start,
+                    end: span.end,
+                })
+            }
+        };
+        let fail = |msg: &str| ParseError { message: msg.into(), line: 0, start: value_span.start, end: value_span.end };
+        if min >= max {
+            return Err(ParseError { message: "knob range must be ascending (min < max)".into(), line: 0, start: span.start, end: span.end });
+        }
+        if curve == KnobCurve::Exp && min <= 0.0 {
+            return Err(ParseError { message: "an exp knob needs a range above 0".into(), line: 0, start: span.start, end: span.end });
+        }
+        if value < min || value > max {
+            return Err(fail(&format!("knob value {} is outside its range {}..{}", value, min, max)));
+        }
+        Ok(Expr::Knob(Box::new(KnobExpr { id: String::new(), value, min, max, curve, step, name, span, value_span })))
+    }
+
+    fn parse_knob_curve(&mut self) -> PResult<KnobCurve> {
+        match self.peek().clone() {
+            Token::Ident(c) if c == "lin" => {
+                self.advance();
+                Ok(KnobCurve::Lin)
+            }
+            Token::Ident(c) if c == "exp" => {
+                self.advance();
+                Ok(KnobCurve::Exp)
+            }
+            other => Err(self.err(format!("expected lin or exp, found {:?}", other))),
+        }
     }
 
     fn parse_arg_list(&mut self) -> PResult<Vec<Arg>> {
@@ -636,6 +745,7 @@ impl Parser {
                 self.expect(Token::RParen)?;
                 Ok(e)
             }
+            Token::Ident(name) if name == "knob" && matches!(self.peek_at(1), Token::LParen) => self.parse_knob(),
             Token::Ident(name) => {
                 let line = self.line();
                 self.advance();

@@ -11,12 +11,16 @@ import {
   setBlockStates,
   setBlocks,
 } from "../blocks";
+import { type ControlMarker, type ControlView, type Gesture, clearControls, setControls, setMarkers } from "../widgets/knob";
+import { childBlockAt } from "../blocks";
 import { type Json, LcpClient } from "./lcp-client";
 import { DocVersions, type PositionEncoding, type Range } from "./positions";
 import type { LogMessage } from "./types";
 
 const PROTOCOL = "lcp/0.1";
 const ANALYZE_DEBOUNCE = 150;
+/** control/set の最大送信頻度（§8.2：60Hz） */
+const CONTROL_INTERVAL = 1000 / 60;
 
 export type EvalScope = "cursor" | "line" | "all";
 
@@ -31,8 +35,6 @@ export interface LcpEngineOptions {
   path: () => string | null;
   log: (m: LogMessage) => void;
   onStatus: (s: EngineStatus) => void;
-  /** 評価が成功したブロックの範囲（ノブの「評価時の値」の更新用） */
-  onEvaluated: (ranges: Range[]) => void;
   flash: (view: EditorView, ranges: Range[]) => void;
 }
 
@@ -54,6 +56,11 @@ export class LcpEngine {
   private analyzeTimer: number | undefined;
   /** 最後に送った解析要求の版。これより古い応答は捨てる */
   private latestAnalyze = 0;
+  /** 送信待ちのノブの値（間引き用） */
+  private pendingControls = new Map<string, { value: number; gesture: Gesture }>();
+  private controlTimer: number | undefined;
+  private lastControlSend = 0;
+  private solo: string | null = null;
 
   constructor(private readonly opts: LcpEngineOptions) {
     this.client = new LcpClient(opts.url, {
@@ -91,7 +98,7 @@ export class LcpEngine {
   onDocReplaced() {
     this.versions.reset();
     const view = this.opts.view();
-    view.dispatch({ effects: clearBlocks.of(null) });
+    view.dispatch({ effects: [clearBlocks.of(null), clearControls.of(null)] });
     view.dispatch(setDiagnostics(view.state, []));
     this.scheduleAnalyze(0);
   }
@@ -127,12 +134,36 @@ export class LcpEngine {
     for (const b of res.blocks ?? []) {
       const r = this.versions.rangeToCurrent(b.range, v, this.encoding);
       if (!r) continue;
-      blocks.push({ id: b.id, name: b.name ?? null, kind: b.kind, state: b.state, from: r.from, to: r.to });
+      blocks.push({ id: b.id, name: b.name ?? null, kind: b.kind, state: b.state, from: r.from, to: r.to, parent: b.parent ?? null });
     }
+    const controls = this.convertControls(res.controls ?? [], v);
     const parse = this.convertDiagnostics(res.diagnostics ?? [], v, SRC_PARSE);
     const kept = this.currentDiagnostics((d) => d.source?.startsWith(SRC_EVAL) ?? false);
-    view.dispatch({ effects: setBlocks.of(blocks) });
+    view.dispatch({ effects: [setBlocks.of(blocks), setControls.of(controls)] });
     view.dispatch(setDiagnostics(view.state, [...parse, ...kept]));
+  }
+
+  private convertControls(list: Json[], v: number): ControlView[] {
+    const out: ControlView[] = [];
+    for (const c of list) {
+      const r = this.versions.rangeToCurrent(c.range, v, this.encoding);
+      const vr = this.versions.rangeToCurrent(c.valueRange, v, this.encoding);
+      if (!r || !vr) continue;
+      out.push({
+        id: c.id,
+        label: c.label ?? c.id,
+        min: c.min,
+        max: c.max,
+        curve: c.curve === "exp" ? "exp" : "lin",
+        step: c.step ?? null,
+        precision: c.precision ?? 3,
+        from: r.from,
+        to: r.to,
+        vfrom: vr.from,
+        vto: vr.to,
+      });
+    }
+    return out;
   }
 
   private convertDiagnostics(list: Json[], v: number, source: string | ((d: Json) => string)): Diagnostic[] {
@@ -187,7 +218,8 @@ export class LcpEngine {
       // §13.3：自動では再評価しない
       this.opts.log({ level: "error", text: "エンジンが再起動しました。⌘⇧↵ で全体を評価し直してください" });
       const view = this.opts.view();
-      view.dispatch({ effects: clearBlocks.of(null) });
+      view.dispatch({ effects: [clearBlocks.of(null), clearControls.of(null)] });
+      this.solo = null;
     }
     this.sessionId = sid;
     this.opts.onStatus({ connected: true, label: this.engineName });
@@ -241,11 +273,18 @@ export class LcpEngine {
       const ids: string[] = (res.scheduled ?? []).map((s: Json) => s.blockId);
       const evaluated: Record<string, string> = {};
       for (const id of ids) if (id in bodies) evaluated[id] = bodies[id];
-      view.dispatch({ effects: markEvaluated.of(evaluated) });
+      // 評価した版のコントロールの ID を、範囲の目印として持つ（§8.3）
+      const markers: ControlMarker[] = this.convertControls(res.controls ?? [], version).map((c) => ({
+        id: c.id,
+        value: Number(view.state.sliceDoc(c.vfrom, c.vto)),
+        from: c.from,
+        to: c.to,
+      }));
+      const within = local.filter((b) => ids.includes(b.id)).map((b) => ({ from: b.from, to: b.to }));
+      view.dispatch({ effects: [markEvaluated.of(evaluated), setMarkers.of({ within, add: markers })] });
       // 評価したブロックの古い評価エラーを消す
       const kept = this.currentDiagnostics((d) => !(d.source?.startsWith(SRC_EVAL) && ids.includes(d.source.slice(SRC_EVAL.length))));
       view.dispatch(setDiagnostics(view.state, [...kept, ...evalDiags]));
-      this.opts.onEvaluated(local.filter((b) => ids.includes(b.id)).map((b) => ({ from: b.from, to: b.to })));
       const names = ids.join(", ");
       this.opts.log({ level: "info", text: `評価: ${names}` });
     } else {
@@ -291,8 +330,56 @@ export class LcpEngine {
     this.client.request({ type: "transport/panic" }).catch(() => {});
   }
 
-  /** ノブの値（L2 で control/set を送る。現状は評価で反映する） */
-  setParam(_id: string, _value: number) {}
+  /** ノブの値を送る（§8.2）。60Hz に間引き、ドラッグの開始と終了はすぐ送る */
+  setControl(id: string, value: number, gesture: Gesture) {
+    if (!this.client.connected || !this.caps.controls) return;
+    const prev = this.pendingControls.get(id);
+    // 間引いても begin / end は失わない
+    const g: Gesture = gesture === "change" && prev && prev.gesture !== "change" ? prev.gesture : gesture;
+    this.pendingControls.set(id, { value, gesture: g });
+    const wait = CONTROL_INTERVAL - (performance.now() - this.lastControlSend);
+    if (gesture !== "change" || wait <= 0) this.flushControls();
+    else if (this.controlTimer === undefined) this.controlTimer = window.setTimeout(() => this.flushControls(), wait);
+  }
+
+  private flushControls() {
+    clearTimeout(this.controlTimer);
+    this.controlTimer = undefined;
+    for (const [id, { value, gesture }] of this.pendingControls) {
+      this.client.notify({ type: "control/set", id, value, gesture });
+    }
+    this.pendingControls.clear();
+    this.lastControlSend = performance.now();
+  }
+
+  // ---- ミュートとソロ（§7。Stater ではレーン単位） ----
+
+  private laneAtCursor(): BlockView | null {
+    const view = this.opts.view();
+    const lane = childBlockAt(view.state, view.state.selection.main.head);
+    if (!lane) this.opts.log({ level: "error", text: "ミュートとソロはレーンの中で使います" });
+    return lane;
+  }
+
+  async toggleMute() {
+    if (!this.client.connected || !this.caps.mute) return;
+    const lane = this.laneAtCursor();
+    if (!lane) return;
+    // ソロで聞こえないだけのレーンは、ミュートとしては扱わない
+    const muted = lane.state === "muted" && this.solo === null;
+    const res = await this.client.request({ type: "block/mute", blockId: lane.id, muted: !muted }).catch((e) => ({ ok: false, error: { message: String(e) } }));
+    if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? "ミュートできません" });
+  }
+
+  async toggleSolo() {
+    if (!this.client.connected || !this.caps.mute) return;
+    const lane = this.laneAtCursor();
+    if (!lane) return;
+    const next = this.solo === lane.id ? null : lane.id;
+    const res = await this.client.request({ type: "block/solo", blockId: next }).catch((e) => ({ ok: false, error: { message: String(e) } }));
+    if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? "ソロにできません" });
+    else this.opts.log({ level: "info", text: next ? `ソロ: ${next}` : "ソロ解除" });
+  }
 
   // ---- 通知 ----
 
@@ -302,6 +389,7 @@ export class LcpEngine {
       case "block/state": {
         const states: Record<string, BlockView["state"]> = {};
         for (const b of m.blocks ?? []) states[b.id] = b.state;
+        if ("solo" in m) this.solo = m.solo ?? null;
         view.dispatch({ effects: setBlockStates.of(states) });
         break;
       }

@@ -5,22 +5,23 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { changeFontSize, createEditor, flash, replaceDoc } from "./editor";
 import { type EvalScope, LcpEngine } from "./engine/lcp-engine";
 import type { LogMessage } from "./engine/types";
-import { knobExtension, knobsOf } from "./widgets/knob";
+import { knobExtension } from "./widgets/knob";
 import * as file from "./file";
 import { setupCommandLine } from "./commandline";
 
 const ENGINE_URL = "ws://127.0.0.1:7770/lcp";
 
 const DEFAULT_DOC = `// lceditor — ⌘↵ カーソルのブロックを評価 · ⌘⇧↵ 全体 · ⌘L コマンド · ⌘. 停止
+// ノブ: knob(値, 最小..最大, exp) · ⌘M レーンをミュート · ⌘⇧M ソロ
 tempo: 120
 
 state main {
     loop_bars: 4
 
     lane pad {
-        osc.saw(freq: 110, detune: 0.08)
-            |> filter.lowpass(cutoff: 800 /*@knob 100 5000 curve=exp name=cutoff*/)
-            |> gain(0.25 /*@knob 0 1 name=gain*/)
+        osc.saw(freq: 110)
+            |> filter.lowpass(cutoff: knob(800, 100..5000, exp))
+            |> gain(knob(0.25))
             |> out
     }
 }
@@ -36,8 +37,6 @@ const appWindow = getCurrentWindow();
 
 let currentPath: string | null = null;
 let dirty = false;
-/** 最後に評価したときのノブの値（ダブルクリックで戻す先） */
-const evaluatedValues = new Map<string, number>();
 
 function updateTitle() {
   const name = currentPath ? file.basename(currentPath) : "untitled";
@@ -74,11 +73,6 @@ const engine = new LcpEngine({
   onStatus: (st) => {
     engineStatus.textContent = st.connected ? `engine: ${st.label}` : st.label;
     engineStatus.className = st.connected ? "ready" : "error";
-  },
-  onEvaluated: (ranges) => {
-    for (const k of knobsOf(view.state)) {
-      if (ranges.some((r) => k.numFrom >= r.from && k.to <= r.to)) evaluatedValues.set(k.id, k.value);
-    }
   },
   flash,
 });
@@ -168,10 +162,7 @@ const view = createEditor({
     engine.onUpdate(u);
   },
   extra: [
-    knobExtension({
-      onChange: (id, value) => engine.setParam(id, value),
-      resetValue: (id) => evaluatedValues.get(id) ?? null,
-    }),
+    knobExtension({ onChange: (id, value, gesture) => engine.setControl(id, value, gesture) }),
   ],
   keys: [
     { key: "Mod-Enter", run: run(() => runEval("cursor")) },
@@ -180,6 +171,8 @@ const view = createEditor({
     { key: "Mod-.", run: run(() => engine.hush()), preventDefault: true },
     { key: "Mod-Shift-.", run: run(() => engine.panic()), preventDefault: true },
     { key: "Mod-l", run: run(() => commandLine.focus()), preventDefault: true },
+    { key: "Mod-m", run: run(() => engine.toggleMute()), preventDefault: true },
+    { key: "Mod-Shift-m", run: run(() => engine.toggleSolo()), preventDefault: true },
     { key: "Mod-s", run: run((v) => saveFile(v)), preventDefault: true },
     { key: "Mod-Shift-s", run: run((v) => saveFile(v, true)), preventDefault: true },
     { key: "Mod-o", run: run((v) => openFile(v)), preventDefault: true },

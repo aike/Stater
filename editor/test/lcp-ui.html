@@ -9,8 +9,9 @@
 <body><div id="app"><div id="editor"></div><div id="console"></div></div>
 <script type="module">
 import { createEditor, flash } from "/src/editor.ts";
+import { knobExtension, controlsField } from "/src/widgets/knob.ts";
 import { LcpEngine } from "/src/engine/lcp-engine.ts";
-import { blocksOf } from "/src/blocks.ts";
+import { blocksOf, blocksField as blocksFieldRef } from "/src/blocks.ts";
 import { forEachDiagnostic } from "@codemirror/lint";
 
 // 先頭に日本語のコメント（UTF-8 と UTF-16 で位置がずれることを確かめる）
@@ -27,6 +28,17 @@ state intro {
         osc.saw(freq: 110) |> gain(0.2) |> out
     }
 }
+
+// 無音のステート（gain 0）。ノブ・ミュート・ソロの確認用
+state quiet {
+    loop_bars: 1
+    lane pad {
+        osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(0) |> out
+    }
+    lane hat {
+        osc.noise() |> gain(0) |> out
+    }
+}
 `;
 const logs = [];
 let view;
@@ -36,10 +48,13 @@ const engine = new LcpEngine({
   path: () => null,
   log: (m) => logs.push(m),
   onStatus: () => {},
-  onEvaluated: () => {},
   flash,
 });
-view = createEditor({ parent: document.getElementById("editor"), doc: DOC, keys: [], onUpdate: (u) => engine.onUpdate(u) });
+const sent = [];
+view = createEditor({
+  parent: document.getElementById("editor"), doc: DOC, keys: [], onUpdate: (u) => engine.onUpdate(u),
+  extra: [knobExtension({ onChange: (id, value, gesture) => { sent.push([id, value, gesture]); engine.setControl(id, value, gesture); } })],
+});
 engine.start();
 window.view = view;
 
@@ -54,7 +69,7 @@ const blockById = (id) => blocksOf(view.state).find((b) => b.id === id);
 window.runUi = async () => {
   const r = {};
   await until(() => engine.connected);
-  await until(() => blocksOf(view.state).length === 3);
+  await until(() => blocksOf(view.state).length === 4);
   const intro = blockById("intro");
   r.blocks = blocksOf(view.state).map((b) => `${b.id}:${b.state}`).join(" ");
   r.introRangeOk = view.state.sliceDoc(intro.from, intro.to).startsWith("state intro {") && view.state.sliceDoc(intro.from, intro.to).endsWith("}");
@@ -92,6 +107,42 @@ window.runUi = async () => {
   view.dispatch({ changes: { from: 0, insert: "\n\n" } });
   const d2 = diags().find((d) => d.source === "parse");
   r.diagFollowsEdit = view.state.sliceDoc(d2.from, d2.to) === r.parseDiag.text;
+
+  // ---- L2：ノブ ----
+  await until(() => document.querySelector(".lc-knob"));
+  r.knobUnevaluatedBefore = document.querySelector(".lc-knob").classList.contains("lc-knob-unevaluated");
+  const qpos = view.state.doc.toString().indexOf("lane pad {\n        osc.saw(freq: 110) |> filter");
+  view.dispatch({ selection: { anchor: qpos } });
+  await engine.evaluate("cursor");
+  await until(() => blockById("quiet")?.state === "live");
+  await until(() => !document.querySelector(".lc-knob").classList.contains("lc-knob-unevaluated"));
+  r.knobEvaluated = true;
+  view.dispatch({ selection: { anchor: 0 } }); // カーソルがノブに触れているとウィジェットが出ない
+  await until(() => document.querySelector(".lc-knob"));
+  const knob = document.querySelector(".lc-knob");
+  knob.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true, cancelable: true }));
+  await sleep(50);
+  const ctl = view.state.field(controlsField).controls[0];
+  r.knobText = view.state.sliceDoc(ctl.from, ctl.to);
+  r.controlSent = sent.at(-1);
+
+  // ---- L2：ミュートとソロ ----
+  const lanePos = view.state.doc.toString().indexOf("filter.lowpass");
+  view.dispatch({ selection: { anchor: lanePos } });
+  await engine.toggleMute();
+  await until(() => view.state.field(blocksFieldRef).blocks.find((b) => b.id === "quiet.pad")?.state === "muted");
+  r.muted = document.querySelectorAll(".lc-bm-muted").length > 0;
+  await engine.toggleMute();
+  await until(() => view.state.field(blocksFieldRef).blocks.find((b) => b.id === "quiet.pad")?.state === "live");
+  const hatPos = view.state.doc.toString().indexOf("osc.noise");
+  view.dispatch({ selection: { anchor: hatPos } });
+  await engine.toggleSolo();
+  await until(() => view.state.field(blocksFieldRef).blocks.find((b) => b.id === "quiet.pad")?.state === "muted");
+  r.soloHat = view.state.field(blocksFieldRef).blocks.filter((b) => b.parent === "quiet").map((b) => `${b.id}:${b.state}`).join(" ");
+  await engine.toggleSolo();
+  view.dispatch({ selection: { anchor: 0 } });
+  await engine.toggleMute(); // レーンの外
+  await engine.hush();
 
   r.logs = logs.map((l) => `${l.level}: ${l.text}`);
   return r;

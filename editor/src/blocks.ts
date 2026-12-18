@@ -9,6 +9,8 @@ export interface BlockView {
   state: "idle" | "live" | "muted" | "error" | "pending";
   from: number;
   to: number;
+  /** 入れ子のブロック（Stater ではレーン。ミュート・ソロの単位）の親 */
+  parent: string | null;
 }
 
 interface BlocksValue {
@@ -68,13 +70,19 @@ export const blocksField = StateField.define<BlocksValue>({
   },
 });
 
+/** トップレベルのブロック（評価の単位） */
 export function blocksOf(state: EditorState): BlockView[] {
-  return state.field(blocksField).blocks;
+  return state.field(blocksField).blocks.filter((b) => b.parent === null);
 }
 
-/** 範囲に重なるブロック。from == to なら、その位置を含むブロック */
+/** 範囲に重なるトップレベルのブロック。from == to なら、その位置を含むブロック */
 export function blocksInRange(state: EditorState, from: number, to: number): BlockView[] {
   return blocksOf(state).filter((b) => (from === to ? b.from <= from && from <= b.to : b.from < to && from < b.to));
+}
+
+/** 位置を含む子ブロック（レーン） */
+export function childBlockAt(state: EditorState, pos: number): BlockView | null {
+  return state.field(blocksField).blocks.find((b) => b.parent !== null && b.from <= pos && pos <= b.to) ?? null;
 }
 
 // ---- ガター（protocol.md §6.1：live 緑 / muted 灰 / error 赤 / pending 点滅 / 変更あり） ----
@@ -109,11 +117,15 @@ const blockGutter = gutter({
   class: "lc-block-gutter",
   lineMarker(view, line) {
     const v = view.state.field(blocksField);
-    const b = v.blocks.find((b) => b.from <= line.to && line.from <= b.to && b.to > b.from);
+    const overlaps = (b: BlockView) => b.from <= line.to && line.from <= b.to && b.to > b.from;
+    const b = v.blocks.find((b) => b.parent === null && overlaps(b));
     if (!b) return null;
     const modified = v.modified.has(b.id);
-    const cls = `lc-bm-${b.state}${modified ? " lc-bm-modified" : ""}${line.from <= b.from ? " lc-bm-first" : ""}`;
-    const title = `${b.id}: ${STATE_LABEL[b.state]}${modified ? "（評価後に変更あり）" : ""}`;
+    // ミュート中のレーンの行は灰色にする
+    const lane = v.blocks.find((c) => c.parent === b.id && overlaps(c));
+    const shown = lane?.state === "muted" ? lane : b;
+    const cls = `lc-bm-${shown.state}${modified ? " lc-bm-modified" : ""}`;
+    const title = `${shown.id}: ${STATE_LABEL[shown.state]}${modified ? "（評価後に変更あり）" : ""}`;
     return new BlockMarker(cls, title);
   },
   lineMarkerChange: (u) => u.startState.field(blocksField) !== u.state.field(blocksField),
@@ -144,7 +156,7 @@ const appliedField = StateField.define<DecorationSet>({
 });
 
 export function flashApplied(view: EditorView, ids: string[], ms = 350) {
-  const ranges = blocksOf(view.state)
+  const ranges = view.state.field(blocksField).blocks
     .filter((b) => ids.includes(b.id))
     .map((b) => ({ from: b.from, to: b.to }));
   if (ranges.length === 0) return;

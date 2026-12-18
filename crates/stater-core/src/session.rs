@@ -42,6 +42,61 @@ pub struct Block {
     pub end: usize,
     /// 解析できなければ None（エラーは `Analysis::diagnostics` にある）
     pub decl: Option<ItemDecl>,
+    /// ステートのレーン（ミュート・ソロの単位。ID は `ステート.レーン`）
+    pub lanes: Vec<LaneInfo>,
+    /// ブロック内のノブ
+    pub controls: Vec<ControlInfo>,
+    /// ブロック内の `sample("...")` のパス（ファイルがあるかの確認用）
+    pub samples: Vec<SampleRef>,
+}
+
+/// `sample("パス", ...)` の第 1 引数。位置は文字列リテラル（引用符を含む）
+#[derive(Debug, Clone)]
+pub struct SampleRef {
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// `sample` `(` `"..."` の並びを探す（構文木の文字列には位置がないので、字句から探す）
+fn find_samples(slice: &str, offset: usize) -> Vec<SampleRef> {
+    use crate::lang::lexer::{Lexer, Token};
+    let (toks, _) = Lexer::new(slice).tokenize_partial();
+    toks.windows(3)
+        .filter_map(|w| match (&w[0].tok, &w[1].tok, &w[2].tok) {
+            (Token::Ident(f), Token::LParen, Token::Str(p)) if f == "sample" => {
+                Some(SampleRef { path: p.clone(), start: offset + w[2].start, end: offset + w[2].end })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct LaneInfo {
+    pub id: String,
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// protocol.md §8.1 の Control に対応する
+#[derive(Debug, Clone)]
+pub struct ControlInfo {
+    pub id: String,
+    pub block_id: String,
+    pub start: usize,
+    pub end: usize,
+    pub value_start: usize,
+    pub value_end: usize,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub curve: KnobCurve,
+    pub step: Option<f64>,
+    /// 書き戻すときの小数桁数
+    pub precision: u32,
+    pub label: String,
 }
 
 impl Block {
@@ -150,8 +205,25 @@ pub fn analyze(src: &str) -> Analysis {
         }
 
         let slice = &src[item.start..item.end];
+        let mut lanes = Vec::new();
+        let mut controls = Vec::new();
         let decl = match parse_source_spanned(slice) {
-            Ok(p) => extract(item.kind, p),
+            Ok(p) => match extract(item.kind, p) {
+                Some(mut d) => {
+                    let mut ctx = KnobCtx { block_id: &id, offset: item.start, controls: &mut controls, errors: Vec::new() };
+                    ctx.visit(&mut d, &mut lanes);
+                    if ctx.errors.is_empty() {
+                        Some(d)
+                    } else {
+                        let errors = std::mem::take(&mut ctx.errors);
+                        for (span, message) in errors {
+                            diagnostics.push(Diag { severity: Severity::Error, start: span.start, end: span.end, message, block_id: Some(id.clone()) });
+                        }
+                        None
+                    }
+                }
+                None => None,
+            },
             Err(e) => {
                 diagnostics.push(Diag {
                     severity: Severity::Error,
@@ -163,10 +235,172 @@ pub fn analyze(src: &str) -> Analysis {
                 None
             }
         };
-        blocks.push(Block { id, name: item.name.clone(), kind: item.kind, start: item.start, end: item.end, decl });
+        let samples = find_samples(slice, item.start);
+        blocks.push(Block { id, name: item.name.clone(), kind: item.kind, start: item.start, end: item.end, decl, lanes, controls, samples });
     }
 
     Analysis { blocks, diagnostics }
+}
+
+/// ノブに ID を付け、位置を文書全体の位置に直し、一覧を作る。
+///
+/// ID は `<ブロック>.<レーン>.<ノード>.<引数>` のように構文上の位置から決める
+/// （例：`intro.pad.filter.lowpass.cutoff`）。`name:` があれば `<ブロック>.<名前>`。
+/// 通し番号を使わないので、ほかのノブを書き足しても ID は変わらない（protocol.md §8.3）。
+struct KnobCtx<'a> {
+    block_id: &'a str,
+    offset: usize,
+    controls: &'a mut Vec<ControlInfo>,
+    errors: Vec<(Span, String)>,
+}
+
+impl KnobCtx<'_> {
+    fn visit(&mut self, decl: &mut ItemDecl, lanes: &mut Vec<LaneInfo>) {
+        match decl {
+            ItemDecl::State(st) => {
+                for lane in &mut st.lanes {
+                    lane.span = lane.span.shifted(self.offset);
+                    let prefix = format!("{}.{}", st.name, lane.name);
+                    lanes.push(LaneInfo { id: prefix.clone(), name: lane.name.clone(), start: lane.span.start, end: lane.span.end });
+                    match &mut lane.kind {
+                        LaneKind::Continuous(p) => self.pipeline(p, &prefix),
+                        LaneKind::Triggered { voice, .. } => self.pipeline(voice, &prefix),
+                    }
+                }
+                for oc in &mut st.on_clauses {
+                    self.forbid(&mut oc.condition, "knob() cannot be used in an on condition");
+                }
+            }
+            ItemDecl::Bus(b) => {
+                let prefix = b.name.clone();
+                self.pipeline(&mut b.body, &prefix);
+            }
+            ItemDecl::Fn(f) => {
+                let prefix = f.name.clone();
+                self.pipeline(&mut f.body, &prefix);
+            }
+            ItemDecl::Let(l) => self.forbid(&mut l.value, "knob() cannot be used in let; write it where the value is used"),
+            ItemDecl::Tempo(_) | ItemDecl::Entry(_) => {}
+        }
+    }
+
+    fn pipeline(&mut self, p: &mut Pipeline, prefix: &str) {
+        for node in &mut p.0 {
+            self.node(node, prefix);
+        }
+    }
+
+    fn node(&mut self, n: &mut NodeExpr, prefix: &str) {
+        let node_name = match &n.namespace {
+            Some(ns) => format!("{}.{}", ns, n.name),
+            None => n.name.clone(),
+        };
+        let mut pos = 0;
+        for a in &mut n.args {
+            let (arg_name, e) = match a {
+                Arg::Named(name, e) => (name.clone(), e),
+                Arg::Positional(e) => {
+                    pos += 1;
+                    ((pos - 1).to_string(), e)
+                }
+            };
+            let label = if arg_name.chars().all(|c| c.is_ascii_digit()) { n.name.clone() } else { arg_name.clone() };
+            self.expr(e, &format!("{}.{}.{}", prefix, node_name, arg_name), &label);
+        }
+    }
+
+    fn expr(&mut self, e: &mut Expr, path: &str, label: &str) {
+        match e {
+            Expr::Knob(k) => {
+                let base = match &k.name {
+                    Some(n) => format!("{}.{}", self.block_id, n),
+                    None => path.to_string(),
+                };
+                let mut id = base.clone();
+                let mut n = 2;
+                while self.controls.iter().any(|c| c.id == id) {
+                    id = format!("{}~{}", base, n);
+                    n += 1;
+                }
+                k.id = id.clone();
+                k.span = k.span.shifted(self.offset);
+                k.value_span = k.value_span.shifted(self.offset);
+                self.controls.push(ControlInfo {
+                    id,
+                    block_id: self.block_id.to_string(),
+                    start: k.span.start,
+                    end: k.span.end,
+                    value_start: k.value_span.start,
+                    value_end: k.value_span.end,
+                    value: k.value,
+                    min: k.min,
+                    max: k.max,
+                    curve: k.curve,
+                    step: k.step,
+                    precision: precision(k.min, k.max, k.step),
+                    label: k.name.clone().unwrap_or_else(|| label.to_string()),
+                });
+            }
+            Expr::Node(n) => self.node(n, path),
+            Expr::BinOp(l, _, r) => {
+                self.expr(l, path, label);
+                self.expr(r, path, label);
+            }
+            Expr::Neg(x) | Expr::UnaryNot(x) | Expr::Member(x, _) => self.expr(x, path, label),
+            Expr::List(items) => {
+                for (i, x) in items.iter_mut().enumerate() {
+                    self.expr(x, &format!("{}.{}", path, i), label);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn forbid(&mut self, e: &mut Expr, message: &str) {
+        let mut spans = Vec::new();
+        collect_knob_spans(e, &mut spans);
+        for sp in spans {
+            self.errors.push((sp.shifted(self.offset), message.to_string()));
+        }
+    }
+}
+
+fn collect_knob_spans(e: &Expr, out: &mut Vec<Span>) {
+    match e {
+        Expr::Knob(k) => out.push(k.span),
+        Expr::Node(n) => {
+            for a in &n.args {
+                match a {
+                    Arg::Named(_, x) | Arg::Positional(x) => collect_knob_spans(x, out),
+                }
+            }
+        }
+        Expr::BinOp(l, _, r) => {
+            collect_knob_spans(l, out);
+            collect_knob_spans(r, out);
+        }
+        Expr::Neg(x) | Expr::UnaryNot(x) | Expr::Member(x, _) => collect_knob_spans(x, out),
+        Expr::List(items) => items.iter().for_each(|x| collect_knob_spans(x, out)),
+        _ => {}
+    }
+}
+
+/// 書き戻すときの小数桁数。step があればその桁、なければ範囲の幅から決める
+fn precision(min: f64, max: f64, step: Option<f64>) -> u32 {
+    if let Some(s) = step {
+        let text = format!("{}", s);
+        return text.split('.').nth(1).map(|d| d.len() as u32).unwrap_or(0);
+    }
+    let span = (max - min).abs();
+    if span >= 100.0 {
+        0
+    } else if span >= 10.0 {
+        1
+    } else if span > 1.0 {
+        2
+    } else {
+        3
+    }
 }
 
 fn extract(kind: ItemKind, p: Program) -> Option<ItemDecl> {
@@ -189,6 +423,8 @@ pub struct Prepared {
     /// 停止中だった場合に再生を始めるステートの候補（対象に含まれるステート）
     pub start_candidates: Vec<String>,
     pub targets: Vec<String>,
+    /// 対象ブロックのノブの値（テキストが正なので、評価したらこの値にそろえる）
+    pub control_values: Vec<(String, f64)>,
 }
 
 /// 評価済みの定義を覚えておく。
@@ -280,7 +516,14 @@ impl Session {
             .filter_map(|b| b.name.clone())
             .collect();
 
-        Ok(Prepared { program, commits, start_candidates, targets: targets.to_vec() })
+        let control_values = analysis
+            .blocks
+            .iter()
+            .filter(|b| target_set.contains(b.id.as_str()))
+            .flat_map(|b| b.controls.iter().map(|c| (c.id.clone(), c.value)))
+            .collect();
+
+        Ok(Prepared { program, commits, start_candidates, targets: targets.to_vec(), control_values })
     }
 
     pub fn commit(&mut self, commits: Vec<(String, ItemDecl)>) {

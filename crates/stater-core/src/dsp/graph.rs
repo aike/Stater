@@ -8,14 +8,31 @@ use crate::dsp::fx::{Bitcrush, Chorus, Delay, Distortion, Reverb};
 use crate::dsp::lfo::{Lfo, LfoKind};
 use crate::dsp::osc::{Osc, OscKind};
 use crate::dsp::sample::{SampleData, SampleMode, SamplePlayer};
-use crate::dsp::util_nodes::{Gain, Pan};
+use crate::dsp::util_nodes::{ControlCell, Gain, KnobNode, Pan};
 use crate::dsp::{Chain, ChainStep, MathNode, MathOp, Node, ParamSource};
 use crate::lang::lexer::TimeUnit;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum EnvVal {
     Num(f64),
     Pitch(Pitch),
+    /// ノブの値（`knob_key(id)` の名前で環境に入れる）
+    Control(Arc<ControlCell>),
+}
+
+/// ノブのセルを環境に入れるときの名前（識別子と衝突しない）
+pub fn knob_key(id: &str) -> String {
+    format!("#knob:{}", id)
+}
+
+/// 式がノブを含むか（含むなら定数にたたまず、毎サンプル読む）
+fn contains_knob(expr: &Expr) -> bool {
+    match expr {
+        Expr::Knob(_) => true,
+        Expr::BinOp(l, _, r) => contains_knob(l) || contains_knob(r),
+        Expr::Neg(e) | Expr::UnaryNot(e) => contains_knob(e),
+        _ => false,
+    }
 }
 
 pub type Env = HashMap<String, EnvVal>;
@@ -88,7 +105,7 @@ fn try_const_pitch(expr: &Expr, env: &Env) -> Option<Pitch> {
         Expr::Pitch(p) => Some(*p),
         Expr::Ident(name) => match env.get(name)? {
             EnvVal::Pitch(p) => Some(*p),
-            EnvVal::Num(_) => None,
+            EnvVal::Num(_) | EnvVal::Control(_) => None,
         },
         _ => None,
     }
@@ -106,6 +123,13 @@ pub fn try_const(expr: &Expr, env: &Env, tempo: f64) -> Option<f64> {
         Expr::Ident(name) => match env.get(name)? {
             EnvVal::Num(v) => Some(*v),
             EnvVal::Pitch(p) => Some(p.hz()),
+            EnvVal::Control(c) => Some(c.get() as f64),
+        },
+        // 定数しか受け付けない位置では、その時点のノブの値を使う
+        // （トリガーレーンのボイスは発音のたびに作られるので、次の音から新しい値になる）
+        Expr::Knob(k) => match env.get(&knob_key(&k.id)) {
+            Some(EnvVal::Control(c)) => Some(c.get() as f64),
+            _ => Some(k.value),
         },
         Expr::Member(inner, field) => {
             let p = try_const_pitch(inner, env)?;
@@ -202,10 +226,16 @@ fn node_display_name(n: &NodeExpr) -> String {
 }
 
 pub fn build_param(expr: &Expr, env: &Env, ctx: &mut BuildCtx) -> Result<ParamSource, String> {
-    if let Some(v) = try_const(expr, env, ctx.tempo) {
-        return Ok(ParamSource::Const(v as f32));
+    if !contains_knob(expr) {
+        if let Some(v) = try_const(expr, env, ctx.tempo) {
+            return Ok(ParamSource::Const(v as f32));
+        }
     }
     match expr {
+        Expr::Knob(k) => match env.get(&knob_key(&k.id)) {
+            Some(EnvVal::Control(c)) => Ok(ParamSource::Dyn(Box::new(KnobNode::new(c.clone())))),
+            _ => Ok(ParamSource::Const(k.value as f32)),
+        },
         Expr::Node(node_expr) => {
             let node = build_builtin_node(node_expr, env, ctx)?;
             Ok(ParamSource::Dyn(node))

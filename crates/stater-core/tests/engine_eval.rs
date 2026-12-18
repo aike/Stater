@@ -16,7 +16,7 @@ fn run(engine: &mut Engine, seconds: f64) {
 fn idle_engine_starts_entry_on_first_eval() {
     let mut e = Engine::new_idle(PathBuf::from("."), SR);
     assert!(e.active_state_name().is_none());
-    let out = e.apply_eval(&parse_source(SRC).unwrap(), 1, &["b".into()]).unwrap();
+    let out = e.apply_eval(&parse_source(SRC).unwrap(), 1, &["b".into()], &[]).unwrap();
     assert!(out.applied_now);
     assert_eq!(out.started.as_deref(), Some("a"));
     assert_eq!(e.active_state_name(), Some("a"));
@@ -26,11 +26,11 @@ fn idle_engine_starts_entry_on_first_eval() {
 #[test]
 fn structural_change_waits_for_loop_end_and_reports_applied() {
     let mut e = Engine::new_idle(PathBuf::from("."), SR);
-    e.apply_eval(&parse_source(SRC).unwrap(), 1, &[]).unwrap();
+    e.apply_eval(&parse_source(SRC).unwrap(), 1, &[], &[]).unwrap();
     e.drain_events();
     run(&mut e, 0.5); // 1 小節 = 2 秒（120bpm）のうち 0.5 秒
     let edited = SRC.replace("freq: 220", "freq: 440");
-    let out = e.apply_eval(&parse_source(&edited).unwrap(), 7, &[]).unwrap();
+    let out = e.apply_eval(&parse_source(&edited).unwrap(), 7, &[], &[]).unwrap();
     assert!(!out.applied_now);
     assert!((out.at_beat - 4.0).abs() < 0.01, "at_beat = {}", out.at_beat);
     run(&mut e, 1.0);
@@ -43,24 +43,24 @@ fn structural_change_waits_for_loop_end_and_reports_applied() {
 #[test]
 fn eval_of_inactive_state_applies_now() {
     let mut e = Engine::new_idle(PathBuf::from("."), SR);
-    e.apply_eval(&parse_source(SRC).unwrap(), 1, &[]).unwrap();
+    e.apply_eval(&parse_source(SRC).unwrap(), 1, &[], &[]).unwrap();
     let edited = SRC.replace("freq: 330", "freq: 660");
-    assert!(e.apply_eval(&parse_source(&edited).unwrap(), 2, &[]).unwrap().applied_now);
+    assert!(e.apply_eval(&parse_source(&edited).unwrap(), 2, &[], &[]).unwrap().applied_now);
 }
 
 #[test]
 fn invalid_program_is_rejected_without_changes() {
     let mut e = Engine::new_idle(PathBuf::from("."), SR);
-    e.apply_eval(&parse_source(SRC).unwrap(), 1, &[]).unwrap();
+    e.apply_eval(&parse_source(SRC).unwrap(), 1, &[], &[]).unwrap();
     let bad = SRC.replace("osc.sine(freq: 330)", "osc.nosuch(freq: 330)");
-    let err = e.apply_eval(&parse_source(&bad).unwrap(), 2, &[]).unwrap_err();
+    let err = e.apply_eval(&parse_source(&bad).unwrap(), 2, &[], &[]).unwrap_err();
     assert!(err.starts_with("state 'b'"), "{err}");
 }
 
 #[test]
 fn command_and_hush() {
     let mut e = Engine::new_idle(PathBuf::from("."), SR);
-    e.apply_eval(&parse_source(SRC).unwrap(), 1, &[]).unwrap();
+    e.apply_eval(&parse_source(SRC).unwrap(), 1, &[], &[]).unwrap();
     e.drain_events();
     assert!(e.exec_command(parse_command("goto(nope)").unwrap()).is_err());
     e.exec_command(parse_command("goto(b, immediate)").unwrap()).unwrap();
@@ -71,4 +71,76 @@ fn command_and_hush() {
     assert!(e.active_state_name().is_none());
     let ev = e.drain_events();
     assert!(matches!(ev.last(), Some(EngineEvent::ActiveChanged { state: None, .. })), "{ev:?}");
+}
+
+use stater_core::session::{analyze, Session};
+
+/// 1 拍あたりのピーク振幅を測る
+fn peak(engine: &mut Engine, seconds: f64) -> f32 {
+    let mut p = 0.0f32;
+    for _ in 0..(seconds * SR) as usize {
+        let (l, r) = engine.process_sample();
+        p = p.max(l.abs()).max(r.abs());
+    }
+    p
+}
+
+const KNOB_SRC: &str = "tempo: 120\nstate a {\n loop_bars: 1\n lane p {\n  osc.sine(freq: 220) |> gain(knob(0.5)) |> out\n }\n lane q {\n  osc.sine(freq: 330) |> gain(0.0) |> out\n }\n}\n";
+
+fn eval_all(engine: &mut Engine, session: &mut Session, src: &str, ticket: u64) {
+    let a = analyze(src);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    let ids: Vec<String> = a.blocks.iter().map(|b| b.id.clone()).collect();
+    let p = session.prepare(&a, &ids).unwrap();
+    engine.apply_eval(&p.program, ticket, &p.start_candidates, &p.control_values).unwrap();
+    session.commit(p.commits);
+}
+
+#[test]
+fn knob_changes_sound_without_eval() {
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, KNOB_SRC, 1);
+    let loud = peak(&mut e, 0.2);
+    assert!((loud - 0.5).abs() < 0.05, "peak {loud}");
+    assert!(e.set_control("a.p.gain.0", 0.1));
+    let _ = peak(&mut e, 0.1); // ならし
+    let quiet = peak(&mut e, 0.2);
+    assert!((quiet - 0.1).abs() < 0.02, "peak {quiet}");
+    assert!(!e.set_control("nope", 1.0));
+}
+
+#[test]
+fn knob_literal_edit_is_not_a_structural_change() {
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, KNOB_SRC, 1);
+    // ノブの値だけ書き換えて評価：ループの終わりを待たずに反映される
+    let edited = KNOB_SRC.replace("knob(0.5)", "knob(0.2)");
+    let a = analyze(&edited);
+    let p = s.prepare(&a, &["a".into()]).unwrap();
+    let out = e.apply_eval(&p.program, 2, &p.start_candidates, &p.control_values).unwrap();
+    assert!(out.applied_now);
+    let _ = peak(&mut e, 0.1);
+    let v = peak(&mut e, 0.2);
+    assert!((v - 0.2).abs() < 0.03, "peak {v}");
+}
+
+#[test]
+fn mute_and_solo_lanes() {
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, &KNOB_SRC.replace("gain(0.0)", "gain(0.3)"), 1);
+    e.set_mute("a.p", true);
+    let _ = peak(&mut e, 0.05);
+    let v = peak(&mut e, 0.2);
+    assert!((v - 0.3).abs() < 0.03, "only q should sound: {v}");
+    e.set_mute("a.p", false);
+    e.set_solo(Some("a.p".into()));
+    let _ = peak(&mut e, 0.05);
+    let v = peak(&mut e, 0.2);
+    assert!((v - 0.5).abs() < 0.05, "only p should sound: {v}");
+    e.set_solo(None);
+    let _ = peak(&mut e, 0.05);
+    assert!(peak(&mut e, 0.2) > 0.6);
 }

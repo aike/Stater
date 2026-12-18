@@ -1,36 +1,94 @@
-import { EditorState, Facet, StateField, Transaction, type Extension, type Range } from "@codemirror/state";
+import { EditorState, StateEffect, StateField, Transaction, type Extension, type Range } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
-import {
-  type Annotation,
-  type KnobSpec,
-  formatValue,
-  fromNorm,
-  parseAnnotations,
-  toNorm,
-} from "./annotations";
+import { type KnobRange, formatValue, fromNorm, toNorm } from "./knob-math";
 
-// ---- 外部との接続 ----
+/**
+ * ノブ（protocol.md §8）。エディタは言語を解析しない。どこにノブがあるか・範囲・書き戻す桁数は、
+ * すべてエンジンの報告（analyze の controls）で決まる。エディタはそれを描き、値をテキストに書き戻す。
+ *
+ * ID は §8.3 のとおり、評価した時点の ID を範囲の目印（マーカー）として持つ。まだ評価していない
+ * ノブは半透明にし、エンジンへは送らない（テキストの書き換えだけ行う）。
+ */
 
-export interface KnobCallbacks {
-  /** ノブ操作で値が変わった（パラメータ直送用） */
-  onChange(id: string, value: number): void;
-  /** ダブルクリック時に戻す値（評価時の値）。なければ null */
-  resetValue(id: string): number | null;
+/** エンジンが報告したノブ。位置は現在の文書の UTF-16 */
+export interface ControlView extends KnobRange {
+  id: string;
+  label: string;
+  /** knob(...) 全体 */
+  from: number;
+  to: number;
+  /** 値のリテラル */
+  vfrom: number;
+  vto: number;
 }
 
-export const knobCallbacks = Facet.define<KnobCallbacks, KnobCallbacks | null>({
-  combine: (v) => v[0] ?? null,
+/** 評価した時点の ID と値（ダブルクリックで戻す先） */
+export interface ControlMarker {
+  id: string;
+  value: number;
+  from: number;
+  to: number;
+}
+
+export type Gesture = "begin" | "change" | "end";
+
+export interface KnobCallbacks {
+  /** ノブが操作された（評価済みのノブだけ）。エンジンへ control/set を送る */
+  onChange(id: string, value: number, gesture: Gesture): void;
+}
+
+interface ControlsValue {
+  controls: ControlView[];
+  markers: ControlMarker[];
+}
+
+export const setControls = StateEffect.define<ControlView[]>();
+/** 評価が成功した：`within` の範囲の古い目印を消し、`add` を目印にする */
+export const setMarkers = StateEffect.define<{ within: { from: number; to: number }[]; add: ControlMarker[] }>();
+export const clearControls = StateEffect.define<null>();
+
+export const controlsField = StateField.define<ControlsValue>({
+  create: () => ({ controls: [], markers: [] }),
+  update(value, tr) {
+    let { controls, markers } = value;
+    if (tr.docChanged) {
+      const ch = tr.changes;
+      controls = controls.map((c) => {
+        const from = ch.mapPos(c.from, 1);
+        const to = Math.max(from, ch.mapPos(c.to, -1));
+        // 値の書き換え（置換）を値の範囲に含めるため、内側は外向きに写す
+        const vfrom = ch.mapPos(c.vfrom, -1);
+        const vto = Math.max(vfrom, ch.mapPos(c.vto, 1));
+        return { ...c, from, to, vfrom, vto };
+      });
+      markers = markers.map((m) => {
+        const from = ch.mapPos(m.from, 1);
+        return { ...m, from, to: Math.max(from, ch.mapPos(m.to, -1)) };
+      });
+    }
+    for (const e of tr.effects) {
+      if (e.is(setControls)) controls = e.value;
+      else if (e.is(setMarkers)) {
+        const inside = (m: ControlMarker) => e.value.within.some((r) => r.from <= m.from && m.to <= r.to);
+        markers = [...markers.filter((m) => !inside(m)), ...e.value.add];
+      } else if (e.is(clearControls)) {
+        controls = [];
+        markers = [];
+      }
+    }
+    return controls === value.controls && markers === value.markers ? value : { controls, markers };
+  },
 });
 
-// ---- 注釈の解析結果 ----
+const knobCallbacks = StateField.define<KnobCallbacks | null>({ create: () => null, update: (v) => v });
 
-export const annotationsField = StateField.define<Annotation[]>({
-  create: (s) => parseAnnotations(s.doc.toString()),
-  update: (a, tr) => (tr.docChanged ? parseAnnotations(tr.newDoc.toString()) : a),
-});
+function markerFor(state: EditorState, c: ControlView): ControlMarker | null {
+  return state.field(controlsField).markers.find((m) => m.from < c.to && c.from < m.to) ?? null;
+}
 
-export function knobsOf(state: EditorState): KnobSpec[] {
-  return state.field(annotationsField).filter((a): a is KnobSpec => a.kind === "knob");
+function valueOf(state: EditorState, c: ControlView): number {
+  const v = Number(state.sliceDoc(c.vfrom, c.vto));
+  return Number.isFinite(v) ? v : c.min;
 }
 
 // ---- 描画 ----
@@ -69,14 +127,21 @@ function drawKnob(svg: SVGSVGElement, norm: number) {
 }
 
 class KnobWidget extends WidgetType {
-  constructor(readonly spec: KnobSpec) {
+  constructor(
+    readonly c: ControlView,
+    readonly value: number,
+    readonly evaluated: boolean,
+  ) {
     super();
   }
 
-  eq(other: KnobWidget) {
-    const a = this.spec;
-    const b = other.spec;
-    return a.id === b.id && a.min === b.min && a.max === b.max && a.curve === b.curve && a.value === b.value;
+  eq(o: KnobWidget) {
+    const a = this.c;
+    const b = o.c;
+    return (
+      a.id === b.id && a.min === b.min && a.max === b.max && a.curve === b.curve && a.precision === b.precision &&
+      a.label === b.label && this.value === o.value && this.evaluated === o.evaluated
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -96,11 +161,11 @@ class KnobWidget extends WidgetType {
       svg.appendChild(el);
     }
     wrap.appendChild(svg);
-    // 値ラベル（ノブの右側）。幅は min/max の表示桁数で固定し、桁数変化で後続がずれないようにする
+    // 値ラベル。幅は min/max の表示桁数で固定し、桁数の変化で後ろの文字がずれないようにする
     const label = document.createElement("span");
     label.className = "lc-knob-label";
-    const s = this.spec;
-    const width = Math.max(formatValue(s, s.min).length, formatValue(s, s.max).length, String(s.value).length);
+    const c = this.c;
+    const width = Math.max(formatValue(c, c.min).length, formatValue(c, c.max).length);
     label.style.minWidth = `${width}ch`;
     wrap.appendChild(label);
     this.paint(wrap);
@@ -114,11 +179,14 @@ class KnobWidget extends WidgetType {
   }
 
   private paint(dom: HTMLElement) {
-    const s = this.spec;
-    drawKnob(dom.querySelector("svg")!, toNorm(s, s.value));
-    dom.querySelector<HTMLElement>(".lc-knob-label")!.textContent = String(s.value);
-    dom.title = `${s.id}: ${s.value}  [${s.min} – ${s.max}${s.curve === "exp" ? ", exp" : ""}]\n` +
-      "ドラッグ: 変更 / Shift+ドラッグ: 微調整 / ホイール / ダブルクリック: 評価時の値に戻す";
+    const c = this.c;
+    drawKnob(dom.querySelector("svg")!, toNorm(c, this.value));
+    dom.querySelector<HTMLElement>(".lc-knob-label")!.textContent = formatValue(c, this.value);
+    dom.classList.toggle("lc-knob-unevaluated", !this.evaluated);
+    dom.title =
+      `${c.label}: ${formatValue(c, this.value)}  [${c.min} – ${c.max}${c.curve === "exp" ? ", exp" : ""}]\n${c.id}` +
+      (this.evaluated ? "" : "\n未評価：評価するまで音には反映されません") +
+      "\nドラッグ: 変更 / Shift+ドラッグ: 微調整 / ホイール / ダブルクリック: 評価時の値に戻す";
   }
 
   ignoreEvent() {
@@ -126,61 +194,49 @@ class KnobWidget extends WidgetType {
   }
 }
 
-class InvalidWidget extends WidgetType {
-  constructor(readonly message: string) {
-    super();
-  }
-  eq(o: InvalidWidget) {
-    return o.message === this.message;
-  }
-  toDOM() {
-    const el = document.createElement("span");
-    el.className = "lc-knob-invalid";
-    el.textContent = "⚠ knob";
-    el.title = this.message;
-    return el;
-  }
-}
-
 // ---- 操作 ----
 
-/** ウィジェット DOM の現在位置から対応するノブを探す（ドラッグ中に再描画されても追従する） */
-function specAt(view: EditorView, dom: HTMLElement): KnobSpec | null {
+/** ウィジェット DOM の位置から、対応するノブを探す（ドラッグ中に再描画されても追従する） */
+function controlAt(view: EditorView, dom: HTMLElement): ControlView | null {
   let pos: number;
   try {
     pos = view.posAtDOM(dom);
   } catch {
     return null;
   }
-  // ウィジェットは数値リテラル先頭から注釈末尾までを置き換えている
-  return knobsOf(view.state).find((k) => k.numFrom === pos) ?? null;
+  return view.state.field(controlsField).controls.find((c) => c.from === pos) ?? null;
 }
 
-function setKnobValue(view: EditorView, spec: KnobSpec, value: number, addToHistory: boolean) {
-  const text = formatValue(spec, value);
-  const current = view.state.sliceDoc(spec.numFrom, spec.numTo);
-  if (text !== current) {
+function setKnobValue(view: EditorView, c: ControlView, value: number, addToHistory: boolean, gesture: Gesture) {
+  const text = formatValue(c, value);
+  if (text !== view.state.sliceDoc(c.vfrom, c.vto)) {
     view.dispatch({
-      changes: { from: spec.numFrom, to: spec.numTo, insert: text },
+      changes: { from: c.vfrom, to: c.vto, insert: text },
       // input.type.* は CodeMirror の履歴で連続操作が 1 件にまとまる（ホイール用）
       annotations: [Transaction.addToHistory.of(addToHistory), Transaction.userEvent.of("input.type.knob")],
     });
   }
-  view.state.facet(knobCallbacks)?.onChange(spec.id, Number(text));
+  notify(view, c, Number(text), gesture);
+}
+
+function notify(view: EditorView, c: ControlView, value: number, gesture: Gesture) {
+  const marker = markerFor(view.state, c);
+  if (marker) view.state.field(knobCallbacks)?.onChange(marker.id, value, gesture);
 }
 
 /** ドラッグ開始時の文字列に戻してから最終値を 1 回だけ履歴付きで適用 → Undo 1 回で戻る */
 function commitDrag(view: EditorView, dom: HTMLElement, originalText: string) {
-  const spec = specAt(view, dom);
-  if (!spec) return;
-  const finalText = view.state.sliceDoc(spec.numFrom, spec.numTo);
+  const c = controlAt(view, dom);
+  if (!c) return;
+  const finalText = view.state.sliceDoc(c.vfrom, c.vto);
+  notify(view, c, Number(finalText), "end");
   if (finalText === originalText) return;
   view.dispatch({
-    changes: { from: spec.numFrom, to: spec.numTo, insert: originalText },
+    changes: { from: c.vfrom, to: c.vto, insert: originalText },
     annotations: Transaction.addToHistory.of(false),
   });
   view.dispatch({
-    changes: { from: spec.numFrom, to: spec.numFrom + originalText.length, insert: finalText },
+    changes: { from: c.vfrom, to: c.vfrom + originalText.length, insert: finalText },
     annotations: Transaction.userEvent.of("input.knob"),
   });
 }
@@ -191,8 +247,8 @@ const FINE_FACTOR = 10;
 function attachKnobHandlers(dom: HTMLElement, view: EditorView) {
   dom.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    const spec = specAt(view, dom);
-    if (!spec) return;
+    const c = controlAt(view, dom);
+    if (!c) return;
     e.preventDefault();
     try {
       dom.setPointerCapture(e.pointerId);
@@ -200,18 +256,19 @@ function attachKnobHandlers(dom: HTMLElement, view: EditorView) {
       /* 合成イベントなどでは失敗しうる */
     }
     dom.classList.add("dragging");
-    const originalText = view.state.sliceDoc(spec.numFrom, spec.numTo);
+    const originalText = view.state.sliceDoc(c.vfrom, c.vto);
     let lastY = e.clientY;
-    let norm = toNorm(spec, spec.value);
+    let norm = toNorm(c, valueOf(view.state, c));
+    notify(view, c, valueOf(view.state, c), "begin");
 
     const move = (ev: PointerEvent) => {
-      const cur = specAt(view, dom);
+      const cur = controlAt(view, dom);
       if (!cur) return;
       const dy = lastY - ev.clientY;
       lastY = ev.clientY;
       norm += dy / (DRAG_PIXELS * (ev.shiftKey ? FINE_FACTOR : 1));
       norm = Math.min(1, Math.max(0, norm));
-      setKnobValue(view, cur, fromNorm(cur, norm), false);
+      setKnobValue(view, cur, fromNorm(cur, norm), false, "change");
     };
     const up = (ev: PointerEvent) => {
       if (dom.hasPointerCapture(ev.pointerId)) dom.releasePointerCapture(ev.pointerId);
@@ -229,50 +286,50 @@ function attachKnobHandlers(dom: HTMLElement, view: EditorView) {
   dom.addEventListener(
     "wheel",
     (e) => {
-      const spec = specAt(view, dom);
-      if (!spec) return;
+      const c = controlAt(view, dom);
+      if (!c) return;
       e.preventDefault();
-      const dy = -e.deltaY;
-      const norm = toNorm(spec, spec.value) + dy / (DRAG_PIXELS * (e.shiftKey ? FINE_FACTOR : 1) * 4);
-      setKnobValue(view, spec, fromNorm(spec, norm), true);
+      const norm = toNorm(c, valueOf(view.state, c)) - e.deltaY / (DRAG_PIXELS * (e.shiftKey ? FINE_FACTOR : 1) * 4);
+      setKnobValue(view, c, fromNorm(c, norm), true, "change");
     },
     { passive: false },
   );
 
   dom.addEventListener("dblclick", (e) => {
-    const spec = specAt(view, dom);
-    if (!spec) return;
+    const c = controlAt(view, dom);
+    if (!c) return;
     e.preventDefault();
-    const v = view.state.facet(knobCallbacks)?.resetValue(spec.id);
-    if (v != null) setKnobValue(view, spec, v, true);
+    const m = markerFor(view.state, c);
+    if (m) setKnobValue(view, c, m.value, true, "change");
   });
 }
 
 // ---- デコレーション ----
 
-/** 選択範囲が注釈に触れていたら生テキストを見せる */
+/** 選択範囲がノブに触れていたら、生のテキストを見せる（§8.1） */
 function touchesSelection(state: EditorState, from: number, to: number) {
   return state.selection.ranges.some((r) => r.from <= to && r.to >= from);
 }
 
 function buildDecorations(state: EditorState): DecorationSet {
   const ranges: Range<Decoration>[] = [];
-  for (const a of state.field(annotationsField)) {
-    // ノブは数値リテラルごと置き換える（ノブ位置を数値の桁数に依存させない）
-    const from = a.kind === "knob" ? a.numFrom : a.from;
-    if (touchesSelection(state, from, a.to)) continue;
-    const widget = a.kind === "knob" ? new KnobWidget(a) : new InvalidWidget(a.message);
-    ranges.push(Decoration.replace({ widget }).range(from, a.to));
+  for (const c of state.field(controlsField).controls) {
+    if (c.to <= c.from || touchesSelection(state, c.from, c.to)) continue;
+    const widget = new KnobWidget(c, valueOf(state, c), markerFor(state, c) !== null);
+    ranges.push(Decoration.replace({ widget }).range(c.from, c.to));
   }
   return Decoration.set(ranges, true);
 }
 
 const knobDecorations = StateField.define<DecorationSet>({
   create: buildDecorations,
-  update: (deco, tr) => (tr.docChanged || tr.selection ? buildDecorations(tr.state) : deco),
+  update: (deco, tr) =>
+    tr.docChanged || tr.selection || tr.startState.field(controlsField) !== tr.state.field(controlsField)
+      ? buildDecorations(tr.state)
+      : deco,
   provide: (f) => EditorView.decorations.from(f),
 });
 
 export function knobExtension(callbacks: KnobCallbacks): Extension {
-  return [knobCallbacks.of(callbacks), annotationsField, knobDecorations];
+  return [knobCallbacks.init(() => callbacks), controlsField, knobDecorations];
 }

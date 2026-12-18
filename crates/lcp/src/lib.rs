@@ -42,6 +42,47 @@ pub struct Block {
     pub range: Range,
     pub kind: BlockKind,
     pub state: BlockState,
+    /// 拡張：入れ子のブロック（ミュート・ソロの単位など）の親。トップレベルなら省略
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ControlKind {
+    Knob,
+    Slider,
+    Toggle,
+    Button,
+    Xy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Curve {
+    Lin,
+    Exp,
+}
+
+/// §8.1
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Control {
+    pub id: String,
+    pub block_id: String,
+    pub kind: ControlKind,
+    pub range: Range,
+    pub value_range: Range,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub curve: Curve,
+    pub step: Option<f64>,
+    pub precision: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +178,22 @@ pub enum ClientMessage {
     },
     #[serde(rename = "transport/panic")]
     TransportPanic { id: u64 },
+    #[serde(rename = "block/mute", rename_all = "camelCase")]
+    BlockMute {
+        id: u64,
+        block_id: String,
+        muted: bool,
+        #[serde(default)]
+        quantize: Option<Quantize>,
+    },
+    #[serde(rename = "block/solo", rename_all = "camelCase")]
+    BlockSolo {
+        id: u64,
+        /// null で解除
+        block_id: Option<String>,
+        #[serde(default)]
+        quantize: Option<Quantize>,
+    },
     #[serde(rename = "engine/state")]
     EngineState { id: u64 },
     #[serde(rename = "ping")]
@@ -172,6 +229,8 @@ const KNOWN_TYPES: &[&str] = &[
     "command/exec",
     "transport/hush",
     "transport/panic",
+    "block/mute",
+    "block/solo",
     "engine/state",
     "ping",
     "control/set",
@@ -276,6 +335,22 @@ mod tests {
         assert!(matches!(parse_incoming(r#"{"type":"nope","id":9}"#), Incoming::Unknown { id: Some(9), .. }));
         assert!(matches!(parse_incoming(r#"{"type":"eval","id":2}"#), Incoming::Invalid { id: Some(2), .. }));
         assert!(matches!(parse_incoming("{"), Incoming::Malformed(_)));
+    }
+
+    #[test]
+    fn parses_mute_solo_and_control_set() {
+        assert!(matches!(
+            parse_incoming(r#"{"type":"block/mute","id":4,"blockId":"a.b","muted":true}"#),
+            Incoming::Message(ClientMessage::BlockMute { muted: true, .. })
+        ));
+        assert!(matches!(
+            parse_incoming(r#"{"type":"block/solo","id":5,"blockId":null}"#),
+            Incoming::Message(ClientMessage::BlockSolo { block_id: None, .. })
+        ));
+        assert!(matches!(
+            parse_incoming(r#"{"type":"control/set","id":"a.b.gain.0","value":0.5,"gesture":"change"}"#),
+            Incoming::Message(ClientMessage::ControlSet { .. })
+        ));
     }
 
     #[test]

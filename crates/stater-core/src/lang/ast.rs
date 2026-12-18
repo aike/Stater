@@ -1,5 +1,57 @@
 use crate::lang::lexer::TimeUnit;
 
+/// ソース上の位置（バイト、半開区間）。
+///
+/// 定義の変更検出は `format!("{:?}")` の比較で行っているので、位置が変わっただけ
+/// （上に行を足したなど）で「変更あり」にならないよう、Debug では何も出さない。
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Span {
+    pub fn shifted(self, offset: usize) -> Span {
+        Span { start: self.start + offset, end: self.end + offset }
+    }
+}
+
+impl std::fmt::Debug for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("_")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnobCurve {
+    Lin,
+    Exp,
+}
+
+/// `knob(value, min..max, curve, step: n, name: id)`（protocol.md §8 のコントロール）
+#[derive(Clone)]
+pub struct KnobExpr {
+    /// コントロール ID。解析後に `session` が構文上の位置から決める（`name:` があればそれを使う）
+    pub id: String,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub curve: KnobCurve,
+    pub step: Option<f64>,
+    pub name: Option<String>,
+    /// `knob(...)` 全体
+    pub span: Span,
+    /// 値のリテラル（ノブ操作で書き換える部分）
+    pub value_span: Span,
+}
+
+/// 値（ノブで変わる）と位置は Debug に出さない。値の変更は構造の変更ではない
+impl std::fmt::Debug for KnobExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "knob({:?}, {}..{}, {:?}, step: {:?})", self.id, self.min, self.max, self.curve, self.step)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Program {
     pub tempo: f64,
@@ -42,6 +94,8 @@ pub struct StateDecl {
 pub struct LaneDecl {
     pub name: String,
     pub kind: LaneKind,
+    /// `lane` から閉じ括弧まで
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +205,7 @@ pub enum Expr {
     BinOp(Box<Expr>, BinOp, Box<Expr>),
     UnaryNot(Box<Expr>),
     Neg(Box<Expr>),
+    Knob(Box<KnobExpr>),
 }
 
 #[derive(Debug, Clone, Copy)]

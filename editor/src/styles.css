@@ -179,6 +179,11 @@ body {
   user-select: none;
 }
 
+/* まだ評価していないノブ：音には反映されない（protocol.md §8.3） */
+.lc-knob.lc-knob-unevaluated {
+  opacity: 0.45;
+}
+
 .lc-knob svg {
   width: 1.4em;
   height: 1.4em;

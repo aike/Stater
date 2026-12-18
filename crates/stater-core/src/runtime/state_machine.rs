@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use rand::{Rng, SeedableRng};
 use crate::lang::ast::*;
 use crate::dsp::graph::{self, Env, EnvVal};
 use crate::dsp::sample::SampleData;
+use crate::dsp::util_nodes::ControlCell;
 use crate::dsp::{Chain, NodeCtx, Stereo};
 use crate::pattern::CompiledPattern;
 use crate::transport::Transport;
@@ -84,7 +85,13 @@ pub struct StateInstance {
     pub pending_lane_tickets: Vec<u64>,
     pub pending_control_tickets: Vec<u64>,
     pub tail_only: bool,
+    /// レーンごとのミュートのゲイン（現在値と目標値。lanes と同じ並び）
+    pub lane_gain: Vec<f32>,
+    pub lane_target: Vec<f32>,
 }
+
+/// ミュート・ソロの切り替えにかけるフェード
+const MUTE_FADE_SECONDS: f64 = 0.02;
 
 impl StateInstance {
     fn all_voices_finished(&self) -> bool {
@@ -133,6 +140,52 @@ pub struct Engine {
     hush_fade: Option<HushFade>,
     /// 定義の変更検出用（let の内容）
     lets_fingerprint: String,
+
+    /// ノブの値（ID ごと）。環境に `graph::knob_key(id)` の名前で入れて、グラフから読む
+    controls: HashMap<String, Arc<ControlCell>>,
+    /// ミュート中のレーン（`ステート.レーン`）とソロ中のレーン
+    muted: HashSet<String>,
+    solo: Option<String>,
+}
+
+/// プログラム中のノブ（ID と、テキストに書かれた値）
+fn collect_knobs(program: &Program) -> Vec<(String, f64)> {
+    fn expr(e: &Expr, out: &mut Vec<(String, f64)>) {
+        match e {
+            Expr::Knob(k) => out.push((k.id.clone(), k.value)),
+            Expr::Node(n) => node(n, out),
+            Expr::BinOp(l, _, r) => {
+                expr(l, out);
+                expr(r, out);
+            }
+            Expr::Neg(x) | Expr::UnaryNot(x) | Expr::Member(x, _) => expr(x, out),
+            Expr::List(xs) => xs.iter().for_each(|x| expr(x, out)),
+            _ => {}
+        }
+    }
+    fn node(n: &NodeExpr, out: &mut Vec<(String, f64)>) {
+        for a in &n.args {
+            match a {
+                Arg::Named(_, e) | Arg::Positional(e) => expr(e, out),
+            }
+        }
+    }
+    fn pipeline(p: &Pipeline, out: &mut Vec<(String, f64)>) {
+        p.0.iter().for_each(|n| node(n, out));
+    }
+    let mut out = Vec::new();
+    program.fns.iter().for_each(|f| pipeline(&f.body, &mut out));
+    program.buses.iter().for_each(|b| pipeline(&b.body, &mut out));
+    for st in &program.states {
+        for lane in &st.lanes {
+            match &lane.kind {
+                LaneKind::Continuous(p) => pipeline(p, &mut out),
+                LaneKind::Triggered { voice, .. } => pipeline(voice, &mut out),
+            }
+        }
+    }
+    out.retain(|(id, _)| !id.is_empty());
+    out
 }
 
 fn eval_condition(expr: &Expr, loop_count: u64, bar: u32, elapsed: f64, rng: &mut SmallRng) -> f64 {
@@ -258,6 +311,13 @@ fn rebuild_instance_lanes(
 ) -> Result<(), String> {
     let tempo = new_decl.tempo.unwrap_or(inst.tempo);
     let force = std::mem::take(&mut inst.force_rebuild);
+    // ミュートのゲインはレーン名で引き継ぐ（並びが変わってもフェードが飛ばない）
+    let old_gains: HashMap<String, (f32, f32)> = inst
+        .lanes
+        .iter()
+        .enumerate()
+        .map(|(i, (d, _))| (d.name.clone(), (inst.lane_gain.get(i).copied().unwrap_or(1.0), inst.lane_target.get(i).copied().unwrap_or(1.0))))
+        .collect();
     let mut old_lanes = std::mem::take(&mut inst.lanes);
     let mut new_lanes = Vec::with_capacity(new_decl.lanes.len());
 
@@ -290,6 +350,9 @@ fn rebuild_instance_lanes(
     inst.loop_bars = new_decl.loop_bars;
     inst.on_clauses = new_decl.on_clauses.clone();
     inst.lanes = new_lanes;
+    let gains: Vec<(f32, f32)> = inst.lanes.iter().map(|(d, _)| old_gains.get(&d.name).copied().unwrap_or((1.0, 1.0))).collect();
+    inst.lane_gain = gains.iter().map(|g| g.0).collect();
+    inst.lane_target = gains.iter().map(|g| g.1).collect();
 
     if (tempo - inst.tempo).abs() > 1e-9 || new_decl.loop_bars != inst.transport.loop_bars {
         inst.transport = Transport::new(sample_rate, tempo, new_decl.loop_bars);
@@ -315,16 +378,31 @@ fn process_instance(
     let elapsed = inst.transport.elapsed_samples as f64;
     let tempo = inst.tempo;
     let tail_only = inst.tail_only;
+    let n_lanes = inst.lanes.len();
+    inst.lane_gain.resize(n_lanes, 1.0);
+    inst.lane_target.resize(n_lanes, 1.0);
+    let ramp = (1.0 / (MUTE_FADE_SECONDS * sample_rate)).min(1.0) as f32;
 
-    for (_, lane) in inst.lanes.iter_mut() {
+    for (i, (_, lane)) in inst.lanes.iter_mut().enumerate() {
+        // ミュートのゲイン（目標値へ直線で近づける）
+        let target = inst.lane_target[i];
+        let g = &mut inst.lane_gain[i];
+        if *g < target {
+            *g = (*g + ramp).min(target);
+        } else if *g > target {
+            *g = (*g - ramp).max(target);
+        }
+        let gain = *g;
+        let sends_start = sends_out.len();
+        let mut lane_mix: Stereo = (0.0, 0.0);
         match lane {
             LaneRuntime::Continuous(chain) => {
                 if tail_only {
                     continue;
                 }
                 let (l, r) = chain.process(ctx, (0.0, 0.0), sends_out);
-                mix.0 += l;
-                mix.1 += r;
+                lane_mix.0 += l;
+                lane_mix.1 += r;
             }
             LaneRuntime::Triggered(t) => {
                 if !tail_only {
@@ -365,12 +443,20 @@ fn process_instance(
                 }
                 t.voices.retain_mut(|v| {
                     let (l, r) = v.process(ctx, (0.0, 0.0), sends_out);
-                    mix.0 += l;
-                    mix.1 += r;
+                    lane_mix.0 += l;
+                    lane_mix.1 += r;
                     !v.finished()
                 });
             }
         }
+        if gain != 1.0 {
+            for (_, s) in &mut sends_out[sends_start..] {
+                s.0 *= gain;
+                s.1 *= gain;
+            }
+        }
+        mix.0 += lane_mix.0 * gain;
+        mix.1 += lane_mix.1 * gain;
     }
     mix
 }
@@ -398,6 +484,9 @@ impl Engine {
             events: Vec::new(),
             hush_fade: None,
             lets_fingerprint: String::new(),
+            controls: HashMap::new(),
+            muted: HashSet::new(),
+            solo: None,
         }
     }
 
@@ -422,7 +511,11 @@ impl Engine {
             events: Vec::new(),
             hush_fade: None,
             lets_fingerprint: String::new(),
+            controls: HashMap::new(),
+            muted: HashSet::new(),
+            solo: None,
         };
+        engine.sync_controls(program, &[]);
         engine.apply_reload(program)?;
         let entry_name = engine.entry.clone().or_else(|| program.states.first().map(|s| s.name.clone()));
         let entry_name = entry_name.ok_or_else(|| "program has no states".to_string())?;
@@ -433,6 +526,7 @@ impl Engine {
             .ok_or_else(|| format!("entry state '{}' not found", entry_name))?;
         let inst = engine.instantiate_state(&decl)?;
         engine.active = Some(inst);
+        engine.refresh_lane_targets();
         Ok(engine)
     }
 
@@ -472,6 +566,8 @@ impl Engine {
             pending_lane_tickets: Vec::new(),
             pending_control_tickets: Vec::new(),
             tail_only: false,
+            lane_gain: Vec::new(),
+            lane_target: Vec::new(),
         })
     }
 
@@ -581,6 +677,7 @@ impl Engine {
         }
 
         self.globals = graph::make_global_env(&program.lets, program.tempo);
+        self.install_controls();
         self.tempo_default = program.tempo;
         if self.entry.is_none() {
             self.entry = program.entry.clone();
@@ -644,8 +741,19 @@ impl Engine {
 
     /// エディタからの評価。検証に失敗したら何も変えずにエラーを返す（atomic）。
     /// 停止中なら、`entry`（未定義なら `start_candidates` の先頭）のステートから再生を始める。
-    pub fn apply_eval(&mut self, program: &Program, ticket: u64, start_candidates: &[String]) -> Result<EvalOutcome, String> {
+    ///
+    /// `control_values` は評価対象のブロックにあるノブの、テキスト上の値（テキストが正なので、そろえる）。
+    pub fn apply_eval(
+        &mut self,
+        program: &Program,
+        ticket: u64,
+        start_candidates: &[String],
+        control_values: &[(String, f64)],
+    ) -> Result<EvalOutcome, String> {
+        // 新しいノブのセルは先に作る（グラフを組むときに参照するため）。値をそろえるのは成功してから
+        self.sync_controls(program, &[]);
         let effect = self.apply_reload(program)?;
+        self.sync_controls(program, control_values);
         if program.entry.is_some() {
             self.entry = program.entry.clone();
         }
@@ -661,6 +769,7 @@ impl Engine {
                 let inst = self.instantiate_state(&decl)?;
                 self.hush_fade = None;
                 self.active = Some(inst);
+                self.refresh_lane_targets();
                 self.events.push(EngineEvent::ActiveChanged { state: Some(name.clone()), at_beat: self.beat_clock });
                 return Ok(EvalOutcome { applied_now: true, at_beat: self.beat_clock, started: Some(name) });
             }
@@ -679,6 +788,87 @@ impl Engine {
             Ok(EvalOutcome { applied_now: false, at_beat: at, started: None })
         } else {
             Ok(EvalOutcome { applied_now: true, at_beat: self.beat_clock, started: None })
+        }
+    }
+
+    /// 新しいノブのセルを作り、評価したノブの値をテキストの値にそろえる。
+    fn sync_controls(&mut self, program: &Program, control_values: &[(String, f64)]) {
+        for (id, value) in collect_knobs(program) {
+            self.controls.entry(id).or_insert_with(|| Arc::new(ControlCell::new(value)));
+        }
+        for (id, value) in control_values {
+            if let Some(c) = self.controls.get(id) {
+                c.set(*value);
+            }
+        }
+        self.install_controls();
+    }
+
+    fn install_controls(&mut self) {
+        for (id, cell) in &self.controls {
+            self.globals.insert(graph::knob_key(id), EnvVal::Control(cell.clone()));
+        }
+    }
+
+    /// ノブの値を変える（評価なしで、すぐに音に反映される）。未知の ID なら false
+    pub fn set_control(&mut self, id: &str, value: f64) -> bool {
+        match self.controls.get(id) {
+            Some(c) => {
+                c.set(value);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// レーン（`ステート.レーン`）をミュートする／解除する。短いフェードで切り替わる
+    pub fn set_mute(&mut self, lane_id: &str, muted: bool) {
+        if muted {
+            self.muted.insert(lane_id.to_string());
+        } else {
+            self.muted.remove(lane_id);
+        }
+        self.refresh_lane_targets();
+    }
+
+    /// ソロ（None で解除）。ソロ中は、そのレーン以外を鳴らさない
+    pub fn set_solo(&mut self, lane_id: Option<String>) {
+        self.solo = lane_id;
+        self.refresh_lane_targets();
+    }
+
+    pub fn is_muted(&self, lane_id: &str) -> bool {
+        self.muted.contains(lane_id)
+    }
+
+    pub fn solo(&self) -> Option<&str> {
+        self.solo.as_deref()
+    }
+
+    fn lane_target(muted: &HashSet<String>, solo: &Option<String>, id: &str) -> f32 {
+        let audible = match solo {
+            Some(s) => s == id,
+            None => !muted.contains(id),
+        };
+        if audible {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    fn refresh_lane_targets(&mut self) {
+        let (muted, solo) = (&self.muted, &self.solo);
+        let insts = self.active.iter_mut().chain(self.crossfade.as_mut().map(|c| &mut c.old));
+        for inst in insts {
+            inst.lane_target = inst
+                .lanes
+                .iter()
+                .map(|(d, _)| Self::lane_target(muted, solo, &format!("{}.{}", inst.state_name, d.name)))
+                .collect();
+            if inst.lane_gain.len() != inst.lane_target.len() {
+                inst.lane_gain = inst.lane_target.clone();
+            }
         }
     }
 
@@ -703,6 +893,7 @@ impl Engine {
             let inst = self.instantiate_state(&decl)?;
             self.hush_fade = None;
             self.active = Some(inst);
+            self.refresh_lane_targets();
             self.events.push(EngineEvent::ActiveChanged { state: Some(target.clone()), at_beat: self.beat_clock });
             return Ok(format!("started '{}'", target));
         }
@@ -794,6 +985,7 @@ impl Engine {
                 self.active = Some(new_inst);
             }
         }
+        self.refresh_lane_targets();
         self.events.push(EngineEvent::ActiveChanged { state: Some(target_name.clone()), at_beat: self.beat_clock });
     }
 
@@ -808,6 +1000,7 @@ impl Engine {
         };
         self.beat_clock += 1.0 / beat_len.max(1.0);
 
+        let mut lanes_rebuilt = false;
         if let Some(active) = &mut self.active {
             let (bar_started, loop_started) = active.transport.tick();
 
@@ -836,6 +1029,7 @@ impl Engine {
                     ) {
                         eprintln!("stater: hot reload rebuild failed for '{}': {}", active.state_name, e);
                     }
+                    lanes_rebuilt = true;
                 }
                 let target_seconds = active.transport.loop_len_samples / self.sample_rate;
                 for (_, lane) in active.lanes.iter_mut() {
@@ -865,6 +1059,11 @@ impl Engine {
                     }
                 }
             }
+        }
+
+        if lanes_rebuilt {
+            // 追加されたレーンがミュート対象かもしれないので、目標値を計算し直す
+            self.refresh_lane_targets();
         }
 
         if let Some(active) = &mut self.active {
