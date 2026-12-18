@@ -59,7 +59,7 @@ state drop {
         voice {
             osc.sine(freq: 55)
                 |> eg.perc(decay: 0.2)
-                |> gain(0.9)
+                |> gain(0.45)
                 |> out
         }
     }
@@ -71,7 +71,7 @@ state drop {
             osc.saw(freq: note.hz)
                 |> filter.lowpass(cutoff: 700, q: 0.6)
                 |> eg.adsr(a: 0.005, d: 0.08, s: 0.4, r: 0.1)
-                |> gain(0.6)
+                |> gain(0.3)
                 |> out
         }
     }
@@ -80,7 +80,7 @@ state drop {
         pattern: seq(~, ~, x, ~, ~, ~, x, ~)
         rate: 1/8
         voice {
-            sample("samples/claps/clap01.wav", mode: oneshot, gain: 0.8)
+            sample("cp:0", mode: oneshot, gain: 0.35)
                 |> out
         }
     }
