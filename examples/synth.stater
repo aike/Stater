@@ -24,6 +24,8 @@
 //   <c4'm7> <a2, a3'm7> 同時に鳴らす 1 つの和音
 //   scale(a3, minor)    スケールの音のリスト（octaves: 2 で 2 オクターブ）
 //   chords("Am F C G")  コード進行。1 和音で 1 ステップ
+//   pick(list, 8) shuffle(list) rep(x, 3) updown(list) ...   リストの関数（language.md §5.2.3）
+//   seed: 3 / seed: loop_count   レーンの乱数の種。省略すると毎回の loop で同じ並び（bloom の bells）
 //   gate を長くして音を重ねても和音になる（dawn の pad）
 //
 // def lane 名前(引数 = 既定値, ...) { レーンの本体 }   レーンのひな形（language.md §4.5）
@@ -142,8 +144,10 @@ state bloom {
     }
 
     lane bells {
-        pattern: seq(a5, ~, ~, ~, ~, ~, e5, ~, ~, ~, ~, ~, ~, ~, ~, ~)
+        // ペンタトニックから 1 音ずつ選ぶ。loop ごとに違う音（seed: loop_count）
+        pattern: seq(pick(scale(e5, minor_pentatonic), 1), rep(~, 5), pick(scale(e5, minor_pentatonic), 1), rep(~, 9)) |> meter.keys()
         rate: 1/8
+        seed: loop_count
         voice {
             synth.va(preset: bell, shimmer: knob(0.5), reverb_decay: knob(20, 1..240, exp), level: 0.25) |> out
         }

@@ -179,7 +179,10 @@ fn let_name_errors() {
     let e = parse_source(&with_lets("let s = \"foo\"", "seq(s)")).unwrap_err();
     assert!(e.contains("'s' is not notes or a chord"), "{e}");
     let e = parse_source(&with_lets("let l = [\"foo\", \"bar\"]", "seq(<l>)")).unwrap_err();
-    assert!(e.contains("'l' is not notes or a chord"), "{e}");
+    assert!(e.contains("invalid pattern item Str(\"foo\")"), "{e}");
+    // 休みの入ったリストを和音にはできない
+    let e = parse_source(&with_lets("let l = [c4, ~]", "seq(<l>)")).unwrap_err();
+    assert!(e.contains("holds only notes"), "{e}");
     assert!(err("seq(<[\"foo\"]>)").contains("a chord <...> holds notes"), "{}", err("seq(<[\"foo\"]>)"));
     assert!(err("seq(<<c4'maj>>)").contains("cannot hold another"));
 }

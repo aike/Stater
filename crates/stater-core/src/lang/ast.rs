@@ -218,6 +218,8 @@ pub enum LaneKind {
         voice: Pipeline,
         /// `pattern: ... |> meter.keys()`：鳴らした音を鍵盤で見せる（language.md §6.2）
         keys: Option<NodeExpr>,
+        /// `seed:`：パターンの乱数の種（choice・prob・pick など）。省略すると 0
+        seed: Option<Box<Expr>>,
     },
     /// `def lane` の呼び出し（展開前）。展開すると Continuous か Triggered になる
     Use(DefUse),
@@ -270,8 +272,10 @@ pub enum PatternExpr {
     Choice(Vec<PatternToken>),
     Prob(f64, Box<PatternExpr>),
     Beat(Box<BeatExpr>),
-    /// `let` の名前を含む seq / choice。ステートを評価するときに名前を値に置き換え、Seq / Choice になる
+    /// `let` の名前を含む seq / choice。ステートを評価するときに名前を値に置き換え、Seq / Choice か Dynamic になる
     Pending { choice: bool, items: Vec<PatItem> },
+    /// 乱数を使うリストの関数を含む seq / choice。loop の頭ごとに、レーンの seed で計算し直す
+    Dynamic { choice: bool, items: Vec<PatItem> },
 }
 
 /// 名前を置き換える前のパターンの要素
@@ -282,8 +286,12 @@ pub enum PatItem {
     Notes(Vec<i32>),
     /// `let` の名前（音・音のリスト・和音）
     Name(String, Span),
-    /// 名前を含む `<...>`
+    /// `<...>`：中身をまとめた 1 つの和音
     Pack(Vec<PatItem>, Span),
+    /// `[...]`：リスト（並びの中では 1 つずつ並ぶ）
+    List(Vec<PatItem>),
+    /// `pick(list, 4)` などのリストの関数（language.md §5.2.3）。`args` はリストの引数、`num` は整数の引数
+    Func { f: crate::lang::lists::ListFn, args: Vec<PatItem>, num: i64, span: Span },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -400,8 +408,8 @@ pub enum Expr {
     UnaryNot(Box<Expr>),
     Neg(Box<Expr>),
     Knob(Box<KnobExpr>),
-    /// `<...>`：同時に鳴らす和音（`let` の値として。§5.2.2）
-    Chord(Chord),
+    /// 音・リスト・和音・リストの関数（`let` の値として。§5.2.2）
+    Notes(Vec<PatItem>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -410,6 +418,8 @@ pub enum BinOp {
     Sub,
     Mul,
     Div,
+    /// `%`（余り。負にならない）
+    Mod,
     Eq,
     Neq,
     Gt,

@@ -162,7 +162,7 @@ pub fn try_const(expr: &Expr, env: &Env, tempo: f64) -> Option<f64> {
                 _ => None,
             }
         }
-        Expr::Node(_) | Expr::Chord(_) => None,
+        Expr::Node(_) | Expr::Notes(_) => None,
         Expr::BinOp(l, op, r) => {
             let lv = try_const(l, env, tempo)?;
             let rv = try_const(r, env, tempo)?;
@@ -170,6 +170,13 @@ pub fn try_const(expr: &Expr, env: &Env, tempo: f64) -> Option<f64> {
                 BinOp::Add => lv + rv,
                 BinOp::Sub => lv - rv,
                 BinOp::Mul => lv * rv,
+                BinOp::Mod => {
+                    if rv.abs() < 1e-12 {
+                        0.0
+                    } else {
+                        lv.rem_euclid(rv)
+                    }
+                }
                 BinOp::Div => {
                     if rv.abs() < 1e-12 {
                         0.0
@@ -271,7 +278,7 @@ pub fn build_param(expr: &Expr, env: &Env, ctx: &mut BuildCtx) -> Result<ParamSo
                 BinOp::Sub => MathOp::Sub,
                 BinOp::Mul => MathOp::Mul,
                 BinOp::Div => MathOp::Div,
-                _ => return Err("comparison/logical operators cannot be used in a signal parameter".into()),
+                _ => return Err("comparison, logical and % operators cannot be used in a signal parameter".into()),
             };
             Ok(ParamSource::Dyn(Box::new(MathNode { lhs: ls, op: mop, rhs: rs })))
         }

@@ -93,7 +93,9 @@ See `docs/language.md` §5.1.3 and §8.8, and `examples/synth.stater`.
 
 ## Chords and scales
 
-A chord name such as `c4'm7` (root note, `'`, chord type) is a list of notes: `seq(c4'm7)` plays them one by one, `choice(c4'm7)` picks one each step. `<...>` packs notes into one chord played together: `seq(<a3'm7>, <a2, d3'7>)`. `scale(a3, minor, octaves: 2)` is the notes of a scale, and `chords("Am7 D7 | Gmaj7")` writes a chord progression, one chord per step. `[e4, g#4]` is a list of notes, and `let` can name notes, lists and chords for use in patterns: `let jimihen_code = <[e4, g#4, d5, g5]>` then `seq(jimihen_code, ~)`. See `docs/language.md` §5.2.2.
+A chord name such as `c4'm7` (root note, `'`, chord type) is a list of notes: `seq(c4'm7)` plays them one by one, `choice(c4'm7)` picks one each step. `<...>` packs notes into one chord played together: `seq(<a3'm7>, <a2, d3'7>)`. `scale(a3, minor, octaves: 2)` is the notes of a scale, and `chords("Am7 D7 | Gmaj7")` writes a chord progression, one chord per step. `[e4, g#4]` is a list of notes, and `let` can name notes, lists and chords for use in patterns: `let jimihen_code = <[e4, g#4, d5, g5]>` then `seq(jimihen_code, ~)`.
+
+List functions reshape lists: `pick`, `deal`, `shuffle`, `walk`, `rep`, `rev`, `rotate`, `updown`, `stutter`, `interleave`, `transpose`, `oct`, `take`, `drop` (e.g. `seq(pick(scale(a3, minor), 8))`, `seq(rep(<a3'm7>, 3), rep(~, 5))`). Randomness (these and `choice`/`prob`) comes from the lane's `seed:`, so every loop plays the same order; `seed: loop_count` changes it every loop and `seed: knob(3, 0..99)` lets you audition variations. See `docs/language.md` §5.2.3. See `docs/language.md` §5.2.2.
 
 ## Reusable lanes (`def lane`)
 

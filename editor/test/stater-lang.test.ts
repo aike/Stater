@@ -51,3 +51,8 @@ test("sharps and let chords", () => {
   ]);
   assert.deepEqual(kinds("c4foo b2"), ["c4foo:variableName", "b2:atom"]);
 });
+
+test("list functions and seed", () => {
+  assert.deepEqual(kinds("seed: loop_count % 4"), ["seed:keyword", "::punctuation", "loop_count:variableName.special", "%:operator", "4:number"]);
+  assert.deepEqual(kinds("seq(pick(riff, 8))").slice(0, 3), ["seq:variableName.function", "(:bracket", "pick:variableName.function"]);
+});

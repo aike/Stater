@@ -329,7 +329,7 @@ fn expand_defs(blocks: &mut [Block], diagnostics: &mut Vec<Diag>) {
             continue;
         }
         // パターンの中の let の名前：使っている let も評価の対象にし、その時点の値で置き換える
-        for n in crate::lang::expand::used_names(st) {
+        for n in crate::lang::expand::used_names(st, &lets) {
             if let Some(id) = let_ids.get(&n) {
                 if !b.uses.contains(id) {
                     b.uses.push(id.clone());
@@ -367,7 +367,10 @@ impl KnobCtx<'_> {
                     lanes.push(LaneInfo { id: prefix.clone(), name: lane.name.clone(), start: lane.span.start, end: lane.span.end });
                     match &mut lane.kind {
                         LaneKind::Continuous(p) => self.pipeline(p, &prefix),
-                        LaneKind::Triggered { pattern, voice, keys, opts, .. } => {
+                        LaneKind::Triggered { pattern, voice, keys, opts, seed, .. } => {
+                            if let Some(e) = seed {
+                                self.expr(e, &format!("{prefix}.seed"), "seed");
+                            }
                             self.pattern(pattern, &prefix, &lane.name);
                             self.keys(pattern, keys, &prefix);
                             if opts.mono && has_chord(pattern) {
@@ -408,7 +411,10 @@ impl KnobCtx<'_> {
                 }
                 match &mut d.body {
                     LaneKind::Continuous(p) => self.pipeline(p, &prefix),
-                    LaneKind::Triggered { pattern, voice, keys, .. } => {
+                    LaneKind::Triggered { pattern, voice, keys, seed, .. } => {
+                        if let Some(e) = seed {
+                            self.expr(e, &format!("{prefix}.seed"), "seed");
+                        }
                         self.pattern(pattern, &prefix, &d.name);
                         self.keys(pattern, keys, &prefix);
                         self.pipeline(voice, &prefix);
@@ -433,6 +439,7 @@ impl KnobCtx<'_> {
                 PatternExpr::Prob(_, inner) => pitched(inner),
                 PatternExpr::Euclidean { .. } | PatternExpr::Beat(_) => Some(false),
                 PatternExpr::Pending { .. } => None,
+                PatternExpr::Dynamic { items, .. } => Some(!crate::lang::lists::possible_notes(items).is_empty()),
             }
         }
         if pitched(pattern) == Some(false) {
@@ -783,18 +790,28 @@ fn has_chord(p: &PatternExpr) -> bool {
     match p {
         PatternExpr::Seq(t) | PatternExpr::Choice(t) => t.iter().any(|t| matches!(t, PatternToken::Chord(_))),
         PatternExpr::Prob(_, inner) => has_chord(inner),
+        PatternExpr::Dynamic { items, .. } | PatternExpr::Pending { items, .. } => has_pack(items),
         _ => false,
     }
+}
+
+fn has_pack(items: &[PatItem]) -> bool {
+    items.iter().any(|i| match i {
+        PatItem::Pack(..) => true,
+        PatItem::List(x) | PatItem::Func { args: x, .. } => has_pack(x),
+        _ => false,
+    })
 }
 
 fn shift_items(items: &mut [PatItem], offset: usize) {
     for i in items {
         match i {
             PatItem::Name(_, span) => *span = span.shifted(offset),
-            PatItem::Pack(inner, span) => {
+            PatItem::Pack(inner, span) | PatItem::Func { args: inner, span, .. } => {
                 *span = span.shifted(offset);
                 shift_items(inner, offset);
             }
+            PatItem::List(inner) => shift_items(inner, offset),
             _ => {}
         }
     }

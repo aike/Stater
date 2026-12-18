@@ -20,6 +20,11 @@ pub enum CompiledPattern {
 impl CompiledPattern {
     /// `globals` は、beat のセル（`beat_key(id)`）を探すのに使う。なければテキストの値で作る
     pub fn compile(expr: &PatternExpr, globals: &Env) -> Self {
+        Self::compile_seeded(expr, globals, &mut crate::lang::lists::SeedRng::new(0))
+    }
+
+    /// 乱数を使うリスト（Dynamic）を `rng` で計算する
+    pub fn compile_seeded(expr: &PatternExpr, globals: &Env, rng: &mut crate::lang::lists::SeedRng) -> Self {
         match expr {
             PatternExpr::Beat(b) => match globals.get(&beat_key(&b.id)) {
                 Some(EnvVal::Beat(cell)) if cell.len() == b.steps.len() => CompiledPattern::Beat(cell.clone()),
@@ -27,12 +32,21 @@ impl CompiledPattern {
             },
             PatternExpr::Seq(toks) => CompiledPattern::Seq(toks.clone()),
             // 名前はステートを評価する前に置き換えてある（残っていれば鳴らさない）
+            // 乱数を使うリスト：レーンが loop の頭ごとに、seed から作った乱数で計算し直す
             PatternExpr::Pending { .. } => CompiledPattern::Seq(vec![]),
+            PatternExpr::Dynamic { choice, items } => {
+                let toks = crate::lang::lists::eval_items(items, rng).unwrap_or_default();
+                if *choice {
+                    CompiledPattern::Choice(toks)
+                } else {
+                    CompiledPattern::Seq(toks)
+                }
+            }
             PatternExpr::Choice(toks) => CompiledPattern::Choice(toks.clone()),
             PatternExpr::Euclidean { hits, steps, rotate } => {
                 CompiledPattern::Euclidean(euclidean_bools(*hits as usize, *steps as usize, *rotate as usize))
             }
-            PatternExpr::Prob(p, inner) => CompiledPattern::Prob(*p, Box::new(CompiledPattern::compile(inner, globals))),
+            PatternExpr::Prob(p, inner) => CompiledPattern::Prob(*p, Box::new(CompiledPattern::compile_seeded(inner, globals, rng))),
         }
     }
 
@@ -174,5 +188,14 @@ mod tests {
         let p = euclidean_bools(4, 16, 0);
         assert_eq!(p.iter().filter(|&&b| b).count(), 4);
         assert_eq!(p.len(), 16);
+    }
+}
+
+/// 乱数を使うリスト（loop ごとに計算し直すもの）を含む
+pub fn is_dynamic(expr: &PatternExpr) -> bool {
+    match expr {
+        PatternExpr::Dynamic { .. } => true,
+        PatternExpr::Prob(_, inner) => is_dynamic(inner),
+        _ => false,
     }
 }

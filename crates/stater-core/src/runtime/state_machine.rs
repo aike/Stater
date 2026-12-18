@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rand::rngs::SmallRng;
+
+use crate::lang::lists::SeedRng;
 use rand::{Rng, SeedableRng};
 
 use crate::lang::ast::*;
@@ -50,6 +52,32 @@ pub struct TriggeredLaneState {
     pub clock: u64,
     /// beat のレーンで、ボイスが `vel` を使っていなければ、ステップの強さ（`x` 0.7 / `X` 1.0）を自動で掛ける
     pub auto_vel: bool,
+    /// パターンの乱数（choice・prob）。loop の頭ごとに seed から作り直すので、同じ seed なら毎回同じ並び
+    pub rng: SeedRng,
+    /// 乱数の種の元：レーンの名前と `seed:` の式
+    pub seed_name: String,
+    pub seed_expr: Option<Box<Expr>>,
+    /// 乱数を使うリスト（pick など）を含むパターン。loop の頭ごとに計算し直す
+    pub dynamic: Option<Box<PatternExpr>>,
+}
+
+impl TriggeredLaneState {
+    /// loop の頭：乱数を作り直し、乱数を使うリストを計算し直す
+    pub fn on_loop_start(&mut self, loop_count: u64, globals: &Env) {
+        let v = match &self.seed_expr {
+            Some(e) => {
+                let mut env = globals.clone();
+                env.insert("loop_count".to_string(), EnvVal::Num(loop_count as f64));
+                graph::try_const(e, &env, 120.0).unwrap_or(0.0)
+            }
+            None => 0.0,
+        };
+        let base = crate::lang::lists::lane_seed(&self.seed_name, v);
+        self.rng = SeedRng::new(base);
+        if let Some(p) = &self.dynamic {
+            self.pattern = CompiledPattern::compile_seeded(p, globals, &mut SeedRng::new(base ^ 0x5bd1_e995));
+        }
+    }
 }
 
 /// パイプライン（と、そこから呼ぶ fn の本体）が `vel` を参照しているか
@@ -113,6 +141,7 @@ fn keys_range(pattern: &PatternExpr, node: &NodeExpr) -> (i32, i32, Vec<i32>) {
                 }
             }
             PatternExpr::Prob(_, inner) => notes(inner, out),
+            PatternExpr::Dynamic { items, .. } => out.extend(crate::lang::lists::possible_notes(items)),
             _ => {}
         }
     }
@@ -192,7 +221,7 @@ fn is_beat(p: &PatternExpr) -> bool {
 
 pub enum LaneRuntime {
     Continuous(Chain),
-    Triggered(TriggeredLaneState),
+    Triggered(Box<TriggeredLaneState>),
 }
 
 /// エンジンからホストへの通知。オーディオスレッドで積まれ、ホストが `drain_events` で取り出す。
@@ -524,6 +553,13 @@ fn eval_condition(expr: &Expr, loop_count: u64, bar: u32, elapsed: f64, rng: &mu
                 BinOp::Add => lv + rv,
                 BinOp::Sub => lv - rv,
                 BinOp::Mul => lv * rv,
+                BinOp::Mod => {
+                    if rv.abs() < 1e-12 {
+                        0.0
+                    } else {
+                        lv.rem_euclid(rv)
+                    }
+                }
                 BinOp::Div => {
                     if rv.abs() < 1e-12 {
                         0.0
@@ -580,7 +616,7 @@ fn build_one_lane(
             let chain = graph::build_pipeline(pipeline, globals, build_ctx)?;
             Ok(LaneRuntime::Continuous(chain))
         }
-        LaneKind::Triggered { pattern, rate, opts, voice, keys } => {
+        LaneKind::Triggered { pattern, rate, opts, voice, keys, seed } => {
             let compiled = CompiledPattern::compile(pattern, globals);
             let mut fx_env = globals.clone();
             fx_env.insert("note".to_string(), EnvVal::Pitch(Pitch { midi: 60 }));
@@ -593,7 +629,7 @@ fn build_one_lane(
             let beats = graph::rate_literal_beats(rate.0, rate.1);
             let step_seconds = beats * 60.0 / tempo;
             let step_samples = (step_seconds * sample_rate).max(1.0);
-            Ok(LaneRuntime::Triggered(TriggeredLaneState {
+            let mut t = TriggeredLaneState {
                 pattern: compiled,
                 step_samples,
                 next_step_at: 0.0,
@@ -615,7 +651,14 @@ fn build_one_lane(
                 }),
                 clock: 0,
                 auto_vel,
-            }))
+                rng: SeedRng::new(0),
+                seed_name: lane_decl.name.clone(),
+                seed_expr: seed.clone(),
+                dynamic: crate::pattern::is_dynamic(pattern).then(|| Box::new(pattern.clone())),
+            };
+            // 最初の loop の乱数（loop の頭でも作り直す）
+            t.on_loop_start(0, globals);
+            Ok(LaneRuntime::Triggered(Box::new(t)))
         }
     }
 }
@@ -720,7 +763,6 @@ fn rebuild_instance_lanes(
 fn process_instance(
     inst: &mut StateInstance,
     ctx: &NodeCtx,
-    rng: &mut SmallRng,
     sends_out: &mut Vec<(usize, Stereo)>,
     globals: &Env,
     fn_defs: &HashMap<String, FnDecl>,
@@ -763,7 +805,7 @@ fn process_instance(
             LaneRuntime::Triggered(t) => {
                 if !tail_only {
                     while elapsed >= t.next_step_at {
-                        let tok = t.pattern.step_value(t.step_index, rng);
+                        let tok = t.pattern.step_value(t.step_index, &mut t.rng);
                         t.step_index += 1;
                         t.next_step_at += t.step_samples;
                         // このステップで鳴らす音（和音なら全部。mono では一番高い音だけ）
@@ -1683,9 +1725,11 @@ impl Engine {
                     lanes_rebuilt = true;
                 }
                 let target_seconds = active.transport.loop_len_samples / self.sample_rate;
+                let loop_count = active.transport.loop_count();
                 for (_, lane) in active.lanes.iter_mut() {
-                    if let LaneRuntime::Continuous(chain) = lane {
-                        chain.on_loop_restart(target_seconds);
+                    match lane {
+                        LaneRuntime::Continuous(chain) => chain.on_loop_restart(target_seconds),
+                        LaneRuntime::Triggered(t) => t.on_loop_start(loop_count, &self.globals),
                     }
                 }
             }
@@ -1727,7 +1771,6 @@ impl Engine {
             let (l, r) = process_instance(
                 active,
                 &ctx,
-                &mut self.rng,
                 &mut sends,
                 &self.globals,
                 &self.fn_defs,
@@ -1758,7 +1801,6 @@ impl Engine {
             let (l, r) = process_instance(
                 &mut cf.old,
                 &ctx,
-                &mut self.rng,
                 &mut sends,
                 &self.globals,
                 &self.fn_defs,

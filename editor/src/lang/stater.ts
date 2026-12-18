@@ -7,7 +7,7 @@ import { tags as t } from "@lezer/highlight";
  */
 
 const DECL = new Set(["state", "lane", "bus", "fn"]);
-const KEYWORDS = new Set(["let", "on", "tempo", "entry", "samples", "loop_bars", "pattern", "rate", "voice", "poly", "mono", "glide", "gate", "and", "or", "not"]);
+const KEYWORDS = new Set(["let", "on", "tempo", "entry", "samples", "loop_bars", "pattern", "rate", "voice", "poly", "mono", "glide", "gate", "seed", "and", "or", "not"]);
 const TRANSITIONS = new Set(["goto", "fadeto"]);
 const ATOMS = new Set(["true", "false", "out", "immediate", "loop_end", "bar", "lin", "exp", "oneshot", "loop"]);
 const NAMESPACES = new Set(["osc", "filter", "eg", "fx", "lfo", "meter", "synth"]);
@@ -74,7 +74,7 @@ export const staterParser: StreamParser<StaterState> = {
 
     if (stream.match("|>") || stream.match("=>")) return "operator";
     if (stream.match("..")) return "operator";
-    if (stream.match(/^(==|!=|>=|<=|[<>=+\-*/])/)) return "operator";
+    if (stream.match(/^(==|!=|>=|<=|[<>=+\-*/%])/)) return "operator";
     if (stream.eat("~")) return "atom";
     if (stream.match(/^[{}()[\]]/)) return "bracket";
     if (stream.eat(",")) return "separator";

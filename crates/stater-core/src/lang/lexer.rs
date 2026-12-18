@@ -51,6 +51,7 @@ pub enum Token {
     Minus,
     Star,
     Slash,
+    Percent,
 
     Eof,
 }
@@ -209,6 +210,7 @@ impl<'a> Lexer<'a> {
                 b'+' => { self.advance(); Token::Plus }
                 b'-' => { self.advance(); Token::Minus }
                 b'*' => { self.advance(); Token::Star }
+                b'%' => { self.advance(); Token::Percent }
                 b'=' => {
                     self.advance();
                     if self.peek_ch() == Some(b'=') {

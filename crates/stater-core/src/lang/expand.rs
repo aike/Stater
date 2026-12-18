@@ -24,40 +24,55 @@ pub fn expand_program(p: &mut Program) -> Result<(), String> {
 
 // ---- パターンの中の let の名前（language.md §5.2.2） ----
 
-/// ステートのパターンが使っている let の名前
-pub fn used_names(st: &StateDecl) -> Vec<String> {
-    fn items(it: &[PatItem], out: &mut Vec<String>) {
+/// ステートのパターンが使っている let の名前（let の中で使っている名前も）
+pub fn used_names(st: &StateDecl, lets: &HashMap<String, Expr>) -> Vec<String> {
+    fn items(it: &[PatItem], lets: &HashMap<String, Expr>, out: &mut Vec<String>, depth: u32) {
         for i in it {
             match i {
-                PatItem::Name(n, _) if !out.contains(n) => out.push(n.clone()),
-                PatItem::Pack(inner, _) => items(inner, out),
+                PatItem::Name(n, _) if !out.contains(n) => {
+                    out.push(n.clone());
+                    if let (Some(Expr::Notes(inner)), true) = (lets.get(n), depth < 16) {
+                        items(inner, lets, out, depth + 1);
+                    }
+                }
+                PatItem::Pack(x, _) | PatItem::List(x) | PatItem::Func { args: x, .. } => items(x, lets, out, depth),
                 _ => {}
             }
         }
     }
-    fn pattern(p: &PatternExpr, out: &mut Vec<String>) {
+    fn pattern(p: &PatternExpr, lets: &HashMap<String, Expr>, out: &mut Vec<String>) {
         match p {
-            PatternExpr::Pending { items: it, .. } => items(it, out),
-            PatternExpr::Prob(_, inner) => pattern(inner, out),
+            PatternExpr::Pending { items: it, .. } => items(it, lets, out, 0),
+            PatternExpr::Prob(_, inner) => pattern(inner, lets, out),
             _ => {}
         }
     }
     let mut out = Vec::new();
     for l in &st.lanes {
         if let LaneKind::Triggered { pattern: p, .. } = &l.kind {
-            pattern(p, &mut out);
+            pattern(p, lets, &mut out);
         }
     }
     out
 }
 
-/// パターンの中の let の名前を値に置き換える
+/// パターンの中の let の名前を値に置き換える（乱数を使うものは Dynamic のまま残す）
 pub fn resolve_names(st: &mut StateDecl, lets: &HashMap<String, Expr>) -> Result<(), (Span, String)> {
     fn pattern(p: &mut PatternExpr, lets: &HashMap<String, Expr>) -> Result<(), (Span, String)> {
+        use crate::lang::lists::{eval_items, has_random, SeedRng};
         match p {
             PatternExpr::Pending { choice, items } => {
-                let toks = resolve_items(items, lets)?;
-                *p = if *choice { PatternExpr::Choice(toks) } else { PatternExpr::Seq(toks) };
+                let items = substitute(items, lets, 0)?;
+                // 書き間違いはここで（乱数を使うものも、一度計算してみる）
+                let toks = eval_items(&items, &mut SeedRng::new(0))?;
+                let choice = *choice;
+                *p = if has_random(&items) {
+                    PatternExpr::Dynamic { choice, items }
+                } else if choice {
+                    PatternExpr::Choice(toks)
+                } else {
+                    PatternExpr::Seq(toks)
+                };
                 Ok(())
             }
             PatternExpr::Prob(_, inner) => pattern(inner, lets),
@@ -72,64 +87,35 @@ pub fn resolve_names(st: &mut StateDecl, lets: &HashMap<String, Expr>) -> Result
     Ok(())
 }
 
-/// パターンの要素を値に。名前は let から引く（音・音のリスト・和音）
-pub fn resolve_items(items: &[PatItem], lets: &HashMap<String, Expr>) -> Result<Vec<PatternToken>, (Span, String)> {
-    let mut out = Vec::new();
-    for i in items {
-        match i {
-            PatItem::Tok(t) => out.push(*t),
-            PatItem::Notes(n) => out.extend(n.iter().map(|m| PatternToken::Pitch(Pitch { midi: *m }))),
-            PatItem::Name(n, span) => match lookup(n, *span, lets)? {
-                LetNotes::Chord(c) => out.push(PatternToken::Chord(c)),
-                LetNotes::List(ns) => out.extend(ns.iter().map(|m| PatternToken::Pitch(Pitch { midi: *m }))),
-            },
-            PatItem::Pack(inner, span) => {
-                let mut notes = Vec::new();
-                for j in inner {
-                    match j {
-                        PatItem::Notes(n) => notes.extend(n),
-                        PatItem::Name(n, sp) => match lookup(n, *sp, lets)? {
-                            LetNotes::Chord(c) => notes.extend(c.pitches().map(|p| p.midi)),
-                            LetNotes::List(ns) => notes.extend(ns),
-                        },
-                        _ => {}
+/// 名前を let の値に置き換えた要素の並び（let の中の名前も。循環は 16 段で止める）
+fn substitute(items: &[PatItem], lets: &HashMap<String, Expr>, depth: u32) -> Result<Vec<PatItem>, (Span, String)> {
+    items
+        .iter()
+        .map(|i| {
+            Ok(match i {
+                PatItem::Name(n, span) => {
+                    if depth >= 16 {
+                        return Err((*span, format!("'{n}' refers to itself (let names used in a circle)")));
+                    }
+                    match lets.get(n) {
+                        None => return Err((*span, format!("unknown name '{n}' in a pattern (define it with let, e.g. let {n} = <c4'maj>)"))),
+                        Some(Expr::Pitch(p)) => PatItem::Notes(vec![p.midi]),
+                        Some(Expr::Notes(inner)) => PatItem::List(substitute(inner, lets, depth + 1).map_err(|(_, m)| (*span, m))?),
+                        Some(_) => {
+                            return Err((
+                                *span,
+                                format!("'{n}' is not notes or a chord; a let used in a pattern must be a note (c4), a list ([e4, ~, g#4], c4'm7, scale(...)), a chord (<...>) or a list function"),
+                            ))
+                        }
                     }
                 }
-                let c = Chord::new(&notes).ok_or((*span, format!("a chord can hold at most {CHORD_MAX} notes")))?;
-                out.push(PatternToken::Chord(c));
-            }
-        }
-    }
-    Ok(out)
-}
-
-enum LetNotes {
-    List(Vec<i32>),
-    Chord(Chord),
-}
-
-fn lookup(name: &str, span: Span, lets: &HashMap<String, Expr>) -> Result<LetNotes, (Span, String)> {
-    let Some(v) = lets.get(name) else {
-        return Err((span, format!("unknown name '{name}' in a pattern (define it with let, e.g. let {name} = <c4'maj>)")));
-    };
-    fn notes(e: &Expr, out: &mut Vec<i32>) -> bool {
-        match e {
-            Expr::Pitch(p) => out.push(p.midi),
-            Expr::Chord(c) => out.extend(c.pitches().map(|p| p.midi)),
-            Expr::List(items) => return items.iter().all(|x| notes(x, out)),
-            _ => return false,
-        }
-        true
-    }
-    if let Expr::Chord(c) = v {
-        return Ok(LetNotes::Chord(*c));
-    }
-    let mut ns = Vec::new();
-    if notes(v, &mut ns) {
-        Ok(LetNotes::List(ns))
-    } else {
-        Err((span, format!("'{name}' is not notes or a chord; a let used in a pattern must be a note (c4), a list ([e4, g#4], c4'm7, scale(...)) or a chord (<...>)")))
-    }
+                PatItem::Pack(x, span) => PatItem::Pack(substitute(x, lets, depth)?, *span),
+                PatItem::List(x) => PatItem::List(substitute(x, lets, depth)?),
+                PatItem::Func { f, args, num, span } => PatItem::Func { f: *f, args: substitute(args, lets, depth)?, num: *num, span: *span },
+                other => other.clone(),
+            })
+        })
+        .collect()
 }
 
 /// ステートの中の呼び出しを展開する。エラーは (レーンの位置, メッセージ)
@@ -193,7 +179,11 @@ fn expand_use(u: &DefUse, defs: &HashMap<String, DefLaneDecl>) -> Result<LaneKin
         let v = bind[param.as_str()];
         let bad = |what: &str| format!("def lane '{}': '{}' is used as {} '{}', but got {}", def.name, param, setting, what, describe(v));
         match &mut kind {
-            LaneKind::Triggered { pattern, rate, opts, .. } => match setting.as_str() {
+            LaneKind::Triggered { pattern, rate, opts, seed, .. } => match setting.as_str() {
+                "seed" => match v {
+                    DefArg::Expr(e) => *seed = Some(Box::new(e.clone())),
+                    _ => return Err(bad("a number or an expression;")),
+                },
                 "pattern" => match v {
                     DefArg::Pattern(p) => *pattern = p.clone(),
                     _ => return Err(bad("a pattern like seq(...);")),

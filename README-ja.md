@@ -94,7 +94,9 @@ lane bass {
 
 ## 和音とスケール
 
-`c4'm7` のような和音の名前（根音、`'`、和音の種類）は音のリストになる。`seq(c4'm7)` は 1 音ずつ並べて鳴らし、`choice(c4'm7)` はステップごとに 1 音を選ぶ。`<...>` でまとめると同時に鳴らす和音になる（`seq(<a3'm7>, <a2, d3'7>)`）。`scale(a3, minor, octaves: 2)` はスケールの音、`chords("Am7 D7 | Gmaj7")` はコード進行（1 和音で 1 ステップ）。`[e4, g#4]` は音のリスト。`let` で音・リスト・和音に名前を付けてパターンで使える（`let jimihen_code = <[e4, g#4, d5, g5]>` と書いて `seq(jimihen_code, ~)`）。`docs/language.md` §5.2.2 を参照。
+`c4'm7` のような和音の名前（根音、`'`、和音の種類）は音のリストになる。`seq(c4'm7)` は 1 音ずつ並べて鳴らし、`choice(c4'm7)` はステップごとに 1 音を選ぶ。`<...>` でまとめると同時に鳴らす和音になる（`seq(<a3'm7>, <a2, d3'7>)`）。`scale(a3, minor, octaves: 2)` はスケールの音、`chords("Am7 D7 | Gmaj7")` はコード進行（1 和音で 1 ステップ）。`[e4, g#4]` は音のリスト。`let` で音・リスト・和音に名前を付けてパターンで使える（`let jimihen_code = <[e4, g#4, d5, g5]>` と書いて `seq(jimihen_code, ~)`）。
+
+リストを作り変える関数：`pick`・`deal`・`shuffle`・`walk`・`rep`・`rev`・`rotate`・`updown`・`stutter`・`interleave`・`transpose`・`oct`・`take`・`drop`（例：`seq(pick(scale(a3, minor), 8))`、`seq(rep(<a3'm7>, 3), rep(~, 5))`）。乱数（これらと `choice`・`prob`）はレーンの `seed:` から作るので、毎回の loop で同じ並びになる。`seed: loop_count` で loop ごとに変わり、`seed: knob(3, 0..99)` でノブを回して並びを聴き比べられる。`docs/language.md` §5.2.3 を参照。`docs/language.md` §5.2.2 を参照。
 
 ## レーンの再利用（`def lane`）
 
