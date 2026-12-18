@@ -6,7 +6,8 @@ import { playersOf } from "./blocks";
 import { EditorView } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
+import { addRecent, clearRecent, installMenu, recentFiles, removeRecent } from "./menu";
 import { createEditor, flash, replaceDoc } from "./editor";
 import { changeFontSize, resetFontSize, toggleFullscreen, togglePerformMode } from "./perform";
 import { type EvalScope, LcpEngine } from "./engine/lcp-engine";
@@ -140,12 +141,81 @@ async function offerRecovery(view: EditorView, path: string | null, original: st
 
 // ---- ファイル操作 ----
 
-async function confirmDiscard(): Promise<boolean> {
+/**
+ * 未保存の変更があれば、保存するか尋ねる。続けてよければ true（保存した・保存しないを選んだ）。
+ * `doing` は続けてする操作（"opening another file" など）
+ */
+async function confirmDiscard(view: EditorView, doing: string): Promise<boolean> {
   if (!dirty) return true;
-  const ok = await ask("You have unsaved changes. Discard them?", { title: "lceditor", kind: "warning" });
-  if (ok) await autosaver.clear();
-  return ok;
+  const name = currentPath ? file.basename(currentPath) : "Untitled";
+  const r = await message(`Do you want to save the changes to ${name} before ${doing}?\nYour changes will be lost if you don't save them.`, {
+    title: "lceditor",
+    kind: "warning",
+    buttons: { yes: "Save", no: "Don't Save", cancel: "Cancel" },
+  });
+  if (r === "Save" || r === "Yes") return saveFile(view);
+  if (r === "Don't Save" || r === "No") {
+    await autosaver.clear();
+    return true;
+  }
+  return false;
 }
+
+// ---- メニュー（File） ----
+
+/** 最近使ったファイルを足し、メニューを作り直す */
+function rememberRecent(path: string) {
+  addRecent(path);
+  refreshMenu();
+}
+
+function refreshMenu() {
+  installMenu(menuActions, recentFiles()).catch((e) => log({ level: "error", text: `menu: ${e}` }));
+}
+
+/**
+ * メニューの操作。メニューのショートカットとエディタのキー（⌘S など）が両方届くことがあるので、
+ * 同じ操作が続けて来たら 2 回目は無視する。実行中の操作（ダイアログ表示中）の間も無視する
+ */
+let busy = false;
+let lastAction = { name: "", at: 0 };
+function fileAction(name: string, fn: () => Promise<unknown>) {
+  const now = performance.now();
+  if (busy || (lastAction.name === name && now - lastAction.at < 400)) return;
+  lastAction = { name, at: now };
+  busy = true;
+  fn()
+    .catch((e) => log({ level: "error", text: `${name}: ${e}` }))
+    .finally(() => {
+      busy = false;
+    });
+}
+
+async function openRecentFile(view: EditorView, path: string) {
+  if (!(await confirmDiscard(view, "opening another file"))) return;
+  try {
+    await loadPath(view, path);
+    log({ level: "info", text: `opened ${path}` });
+  } catch (e) {
+    log({ level: "error", text: `open failed: ${e}` });
+    removeRecent(path);
+    refreshMenu();
+  }
+}
+
+const menuActions = {
+  newFile: () => fileAction("new", () => newFile(view)),
+  open: () => fileAction("open", () => openFile(view)),
+  openRecent: (p: string) => fileAction("open", () => openRecentFile(view, p)),
+  clearRecent: () => {
+    clearRecent();
+    refreshMenu();
+  },
+  save: () => fileAction("save", () => saveFile(view)),
+  saveAs: () => fileAction("saveAs", () => saveFile(view, true)),
+  closeWindow: () => fileAction("close", () => appWindow.close()),
+  quit: () => fileAction("close", () => appWindow.close()),
+};
 
 async function loadPath(view: EditorView, path: string) {
   const text = await file.readFile(path);
@@ -156,11 +226,12 @@ async function loadPath(view: EditorView, path: string) {
   dirty = false;
   updateTitle();
   await file.setLastFile(path);
+  rememberRecent(path);
   await offerRecovery(view, path, text);
 }
 
 async function openFile(view: EditorView) {
-  if (!(await confirmDiscard())) return;
+  if (!(await confirmDiscard(view, "opening another file"))) return;
   const path = await file.pickOpenPath();
   if (!path) return;
   try {
@@ -188,6 +259,7 @@ async function saveFile(view: EditorView, saveAs = false): Promise<boolean> {
     dirty = false;
     updateTitle();
     if (changedPath) await file.setLastFile(path);
+    rememberRecent(path);
     log({ level: "info", text: `saved ${path}` });
     return true;
   } catch (e) {
@@ -197,7 +269,7 @@ async function saveFile(view: EditorView, saveAs = false): Promise<boolean> {
 }
 
 async function newFile(view: EditorView) {
-  if (!(await confirmDiscard())) return;
+  if (!(await confirmDiscard(view, "starting a new file"))) return;
   replaceDoc(view, DEFAULT_DOC);
   engine.onDocReplaced();
   currentPath = null;
@@ -264,10 +336,11 @@ const view = createEditor({
       }),
       preventDefault: true,
     })),
-    { key: "Mod-s", run: run((v) => saveFile(v)), preventDefault: true },
-    { key: "Mod-Shift-s", run: run((v) => saveFile(v, true)), preventDefault: true },
-    { key: "Mod-o", run: run((v) => openFile(v)), preventDefault: true },
-    { key: "Mod-n", run: run((v) => newFile(v)), preventDefault: true },
+    // メニューにも同じショートカットがある（どちらから来ても 1 回だけ）
+    { key: "Mod-s", run: run(() => menuActions.save()), preventDefault: true },
+    { key: "Mod-Shift-s", run: run(() => menuActions.saveAs()), preventDefault: true },
+    { key: "Mod-o", run: run(() => menuActions.open()), preventDefault: true },
+    { key: "Mod-n", run: run(() => menuActions.newFile()), preventDefault: true },
     { key: "Mod-=", run: run(() => changeFontSize(1)), preventDefault: true },
     // ⌘+ も拡大（US 配列では ⌘⇧=、JIS 配列では ⌘⇧;）
     { key: "Mod-+", run: run(() => changeFontSize(1)), preventDefault: true },
@@ -330,11 +403,7 @@ file
 
 // 未保存で閉じようとしたら確認
 appWindow.onCloseRequested(async (event) => {
-  if (!dirty) return;
-  const discard = await ask("You have unsaved changes. Discard them and quit?", {
-    title: "lceditor",
-    kind: "warning",
-  });
-  if (!discard) event.preventDefault();
-  else await autosaver.clear();
+  if (!(await confirmDiscard(view, "closing"))) event.preventDefault();
 });
+
+refreshMenu();
