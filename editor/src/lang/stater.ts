@@ -7,10 +7,10 @@ import { tags as t } from "@lezer/highlight";
  */
 
 const DECL = new Set(["state", "lane", "bus", "fn"]);
-const KEYWORDS = new Set(["let", "on", "tempo", "entry", "samples", "loop_bars", "pattern", "rate", "voice", "and", "or", "not"]);
+const KEYWORDS = new Set(["let", "on", "tempo", "entry", "samples", "loop_bars", "pattern", "rate", "voice", "poly", "mono", "glide", "gate", "and", "or", "not"]);
 const TRANSITIONS = new Set(["goto", "fadeto"]);
 const ATOMS = new Set(["true", "false", "out", "immediate", "loop_end", "bar", "lin", "exp", "oneshot", "loop"]);
-const NAMESPACES = new Set(["osc", "filter", "eg", "fx", "lfo", "meter"]);
+const NAMESPACES = new Set(["osc", "filter", "eg", "fx", "lfo", "meter", "synth"]);
 const BUILTINS = new Set(["knob", "beat", "seq", "euclidean", "sample", "gain", "pan", "send", "random", "choose", "prob"]);
 const SPECIAL = new Set(["loop_count", "elapsed", "vel", "note", "step"]);
 const TIME_UNITS = /^(bars|bar|beats|beat|steps|step|ms|s)\b/;

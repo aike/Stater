@@ -1,0 +1,149 @@
+// synth — ポリシンセ synth.va のデモ（language.md §8.8）
+//
+// 使い方
+//   ⌘⇧↵      全体を評価して再生（dawn → pulse → bloom → dawn …）
+//   ⌘1〜⌘3   dawn / pulse / bloom へ次の小節で切り替え
+//   ⌘M / ⌘⇧M カーソルのレーンをミュート / ソロ
+//   ⌘.       停止
+//
+// synth.va(preset: 名前, 引数: 値, ...)
+//   プリセット：warm_pad brass pluck lead bass strings bell sweep shimmer_pad
+//   プリセットは音色とディレイ・リバーブの組。書いた引数がプリセットより優先される
+//   ディレイ・リバーブはレーンに 1 つで、鳴っている音の合計に掛かる
+//
+// レーンの設定（rate と voice の間）
+//   poly: 16      同時に鳴らす音の数。超えたら古い音から止める
+//   gate: 1.0     1 ステップのうち鍵盤を押している割合。1 より大きくすると次の音と重なる
+//   mono: true    1 音ずつ。押したまま次の音へ（レガート）
+//   glide: 0.08   mono のとき、前の音の高さから滑らかに移る秒数
+//
+// 和音の書き方はまだない。gate を長くして音を重ねると和音になる（dawn と pulse の pad）
+
+tempo: 96
+entry: dawn
+
+fn kick() {
+    osc.sine(freq: 50)
+        |> eg.perc(decay: 0.28)
+        |> fx.distortion(drive: 0.2)
+}
+
+// ---- dawn：シマーリバーブのパッドだけ。長く押した音が重なり、上へ響きが積み上がる ----
+
+state dawn {
+    loop_bars: 8
+
+    lane pad {
+        pattern: seq(a2, e3, c4, ~, g3, ~, ~, ~, f2, c3, a3, ~, e4, ~, ~, ~)
+        rate: 1/4
+        poly: 12
+        gate: 5
+        voice {
+            synth.va(preset: shimmer_pad,
+                     cutoff: knob(1600, 300..6000, exp),
+                     reverb_decay: knob(30, 1..240, exp),
+                     reverb_mix: knob(0.8, 0..1.5),
+                     shimmer: knob(0.6))
+                |> meter.spectrum()
+                |> out
+        }
+    }
+
+    on loop_count >= 2 => fadeto(pulse, 2bars)
+}
+
+// ---- pulse：プラックのアルペジオ（ピンポンディレイ）、和音のパッド、mono のベース ----
+
+state pulse {
+    loop_bars: 4
+
+    lane pad {
+        // 3 音を 1/16 ずつずらして押し、長い gate で重ねる（ストラム風の和音）
+        pattern: seq(a3, c4, e4, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~,
+                     f3, a3, c4, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~,
+                     c3, e3, g3, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~,
+                     g3, b3, d4, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~, ~)
+        rate: 1/16
+        gate: 14
+        voice {
+            synth.va(preset: warm_pad, cutoff: knob(700, 200..4000, exp), level: 0.3) |> out
+        }
+    }
+
+    lane arp {
+        pattern: seq(a4, e5, c5, e5, a4, e5, c5, e5, f4, c5, a4, c5, g4, d5, b4, d5)
+        rate: 1/16
+        gate: 0.5
+        voice {
+            synth.va(preset: pluck,
+                     cutoff: knob(260, 80..2000, exp),
+                     env_amt: knob(4.5, 0..7),
+                     delay_mix: knob(0.3, 0..0.8),
+                     level: 0.35)
+                |> meter.level()
+                |> out
+        }
+    }
+
+    lane bass {
+        pattern: seq(a1, ~, a1, a2, ~, a1, ~, g1, f1, ~, f1, f2, ~, g1, ~, g2)
+        rate: 1/8
+        mono: true
+        glide: 0.05
+        gate: 0.9
+        voice {
+            synth.va(preset: bass, cutoff: knob(160, 60..1200, exp), res: knob(0.35)) |> out
+        }
+    }
+
+    lane drums {
+        pattern: beat("x... x... x... x..x")
+        rate: 1/16
+        voice { kick() |> gain(0.5) |> out }
+    }
+
+    on loop_count >= 4 => goto(bloom)
+}
+
+// ---- bloom：mono のリードを長いグライドで歌わせる。リバーブは 1 分、ベルにシマー ----
+
+state bloom {
+    loop_bars: 8
+
+    lane lead {
+        pattern: seq(e4, ~, ~, ~, g4, ~, a4, ~, c5, ~, ~, ~, b4, ~, g4, ~,
+                     a4, ~, ~, ~, ~, ~, ~, ~, e4, ~, ~, ~, d4, ~, ~, ~)
+        rate: 1/8
+        mono: true
+        glide: 0.15
+        voice {
+            synth.va(preset: lead,
+                     cutoff: knob(1800, 300..6000, exp),
+                     vib: knob(0.15, 0..0.6),
+                     reverb_decay: 60,
+                     reverb_mix: knob(0.5, 0..1.5),
+                     level: 0.35)
+                |> meter.scope()
+                |> out
+        }
+    }
+
+    lane bells {
+        pattern: seq(a5, ~, ~, ~, ~, ~, e5, ~, ~, ~, ~, ~, ~, ~, ~, ~)
+        rate: 1/8
+        voice {
+            synth.va(preset: bell, shimmer: knob(0.5), reverb_decay: knob(20, 1..240, exp), level: 0.25) |> out
+        }
+    }
+
+    lane low {
+        pattern: seq(a1, ~, ~, ~, ~, ~, ~, ~, f1, ~, ~, ~, ~, ~, ~, ~)
+        rate: 1/4
+        gate: 7.5
+        voice {
+            synth.va(preset: strings, osc2_oct: -1, cutoff: 900, level: 0.3) |> out
+        }
+    }
+
+    on loop_count >= 2 => fadeto(dawn, 4bars)
+}

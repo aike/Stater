@@ -6,6 +6,9 @@ pub mod lfo;
 pub mod meter;
 pub mod osc;
 pub mod sample;
+pub mod synth_fx;
+pub mod synth_presets;
+pub mod synth_va;
 pub mod util_nodes;
 
 pub type Stereo = (f32, f32);
@@ -26,6 +29,17 @@ pub trait Node: Send {
     /// generators (e.g. a synced sample loop) can re-align. `target_seconds`
     /// is the duration of one loop.
     fn on_loop_restart(&mut self, _target_seconds: f64) {}
+    /// mono のレーン：鳴っているボイスに次の音を渡す（鍵盤を押したまま次の鍵盤へ）。
+    /// 受け取れたら true（synth.va だけが受け取る）
+    fn legato(&mut self, _hz: f64, _gate_samples: u64, _glide: f64, _sample_rate: f64) -> bool {
+        false
+    }
+    /// mono のレーン：新しいボイスが、前の音の高さから `glide` 秒かけて移る
+    fn glide_from(&mut self, _hz: f64, _glide: f64, _sample_rate: f64) {}
+    /// 今鳴らしている音の高さ（Hz）。分からなければ None
+    fn current_hz(&self) -> Option<f64> {
+        None
+    }
 }
 
 pub enum ParamSource {
@@ -132,6 +146,31 @@ impl Chain {
             }
         }
         has_lifetime
+    }
+
+    fn nodes_mut(&mut self) -> impl Iterator<Item = &mut Box<dyn Node>> {
+        self.0.iter_mut().filter_map(|s| match s {
+            ChainStep::Node(n) => Some(n),
+            ChainStep::Send { .. } => None,
+        })
+    }
+
+    /// Node::legato をチェーンの中の最初に受け取ったノードへ
+    pub fn legato(&mut self, hz: f64, gate_samples: u64, glide: f64, sample_rate: f64) -> bool {
+        self.nodes_mut().any(|n| n.legato(hz, gate_samples, glide, sample_rate))
+    }
+
+    pub fn glide_from(&mut self, hz: f64, glide: f64, sample_rate: f64) {
+        for n in self.nodes_mut() {
+            n.glide_from(hz, glide, sample_rate);
+        }
+    }
+
+    pub fn current_hz(&self) -> Option<f64> {
+        self.0.iter().find_map(|s| match s {
+            ChainStep::Node(n) => n.current_hz(),
+            ChainStep::Send { .. } => None,
+        })
     }
 
     pub fn on_loop_restart(&mut self, target_seconds: f64) {

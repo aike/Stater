@@ -176,8 +176,29 @@ pub enum LaneKind {
     Triggered {
         pattern: PatternExpr,
         rate: (u32, u32),
+        /// `poly:` `mono:` `glide:` `gate:`（ボイスの管理。language.md §5.1.3）
+        opts: VoiceOpts,
         voice: Pipeline,
     },
+}
+
+/// トリガーレーンのボイスの管理
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceOpts {
+    /// 同時に鳴らせるボイスの数。超えたら一番古いボイスを短いフェードで止める
+    pub poly: u32,
+    /// 1 音ずつ鳴らす。前の音が鳴っている間の次の音は、ボイスを使い回す（レガート）
+    pub mono: bool,
+    /// mono のとき、前の音の高さから滑らかに移す時間（秒）
+    pub glide: f64,
+    /// 1 ステップのうち鍵盤を押している割合（エンベロープのリリースが始まるまで）
+    pub gate: f64,
+}
+
+impl Default for VoiceOpts {
+    fn default() -> Self {
+        VoiceOpts { poly: 16, mono: false, glide: 0.0, gate: 1.0 }
+    }
 }
 
 #[derive(Debug, Clone, Default)]

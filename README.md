@@ -75,6 +75,22 @@ stater samples list dirt      # folders and file counts
 
 Stater searches, in order: the document's `samples: "./kit", ...` folders, `$STATER_SAMPLES` (`:`-separated), the standard folder (`~/Library/Application Support/Stater/samples/` on macOS, where `install` puts them), and SuperDirt's Dirt-Samples if SuperCollider has it. See `docs/language.md` §5.3.1 and `examples/dirt.stater`.
 
+## Synth
+
+`synth.va(...)` is a polyphonic virtual-analog synth voice: two PolyBLEP oscillators (unison, sub, noise, sync, FM, ring), a ZDF ladder / SVF filter, amp and filter envelopes, an LFO, and a built-in delay and reverb (very long decays, freeze, and shimmer). Presets bundle the sound and its effects: `warm_pad`, `brass`, `pluck`, `lead`, `bass`, `strings`, `bell`, `sweep`, `shimmer_pad`; any argument overrides the preset. Triggered lanes take `poly:`, `gate:`, `mono:` and `glide:` between `rate:` and `voice`.
+
+```stater
+lane bass {
+    pattern: seq(a1, ~, a1, a2, ~, a1, g1, ~)
+    rate: 1/8
+    mono: true
+    glide: 0.05
+    voice { synth.va(preset: bass, cutoff: knob(160, 60..1200, exp)) |> out }
+}
+```
+
+See `docs/language.md` §5.1.3 and §8.8, and `examples/synth.stater`.
+
 ## Project layout
 
 This repository is a Cargo workspace containing the language, the sound engine and the editor.

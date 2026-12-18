@@ -9,6 +9,7 @@ use rand::{Rng, SeedableRng};
 use crate::lang::ast::*;
 use crate::dsp::graph::{self, Env, EnvVal};
 use crate::dsp::sample::SampleData;
+use crate::dsp::synth_fx::SynthFx;
 use crate::dsp::util_nodes::{BeatCell, ControlCell, ControlValue};
 use crate::dsp::{Chain, NodeCtx, Stereo};
 use crate::pattern::CompiledPattern;
@@ -31,13 +32,45 @@ pub struct TriggeredLaneState {
     pub next_step_at: f64,
     pub step_index: usize,
     pub voice_pipeline: Pipeline,
-    /// 鳴っているボイスと、その出力に掛ける強さ
-    pub voices: Vec<(Chain, f32)>,
+    /// 鳴っているボイス（古い順）
+    pub voices: Vec<Voice>,
+    /// poly・mono・glide・gate
+    pub opts: VoiceOpts,
+    /// synth.va のディレイとリバーブ（レーンに 1 つ。ボイスの合計に掛ける）
+    pub fx: Option<Box<SynthFx>>,
+    /// fx の設定を比べるための文字列（リロードで同じなら fx を引き継ぐ）
+    pub fx_fp: String,
+    /// 設定が変わる前の fx。残響が消えるまで鳴らしておく
+    pub old_fx: Vec<Box<SynthFx>>,
+    /// mono のレーンで、最後に鳴らした音の高さ（グライドの始まり）
+    pub last_hz: Option<f64>,
     /// beat のレーンで、ボイスが `vel` を使っていなければ、ステップの強さ（`x` 0.7 / `X` 1.0）を自動で掛ける
     pub auto_vel: bool,
 }
 
 /// パイプライン（と、そこから呼ぶ fn の本体）が `vel` を参照しているか
+pub struct Voice {
+    pub chain: Chain,
+    /// 出力に掛ける強さ（beat の x / X）
+    pub gain: f32,
+    /// ボイスを止めるときのフェード（1.0 から 0 へ。止めていなければ None）
+    pub fade: Option<f32>,
+}
+
+/// 同時発音数を超えたボイスや、mono で置き換えるボイスを止めるフェード
+const STEAL_FADE_SECONDS: f64 = 0.006;
+
+impl TriggeredLaneState {
+    fn tail_active(&self) -> bool {
+        self.fx.as_ref().is_some_and(|f| f.tail_active()) || !self.old_fx.is_empty()
+    }
+
+    /// 残響が消えるまでのおよその秒数
+    fn tail_seconds(&self) -> f64 {
+        self.fx.iter().chain(self.old_fx.iter()).map(|f| f.tail_seconds()).fold(0.0, f64::max)
+    }
+}
+
 fn uses_vel(p: &Pipeline, fns: &HashMap<String, FnDecl>, depth: usize) -> bool {
     fn expr(e: &Expr, fns: &HashMap<String, FnDecl>, depth: usize) -> bool {
         match e {
@@ -173,9 +206,19 @@ pub struct StateInstance {
 const MUTE_FADE_SECONDS: f64 = 0.02;
 
 impl StateInstance {
+    fn tail_seconds(&self) -> f64 {
+        self.lanes
+            .iter()
+            .map(|(_, l)| match l {
+                LaneRuntime::Triggered(t) => t.tail_seconds(),
+                LaneRuntime::Continuous(_) => 0.0,
+            })
+            .fold(0.0, f64::max)
+    }
+
     fn all_voices_finished(&self) -> bool {
         self.lanes.iter().all(|(_, l)| match l {
-            LaneRuntime::Triggered(t) => t.voices.is_empty(),
+            LaneRuntime::Triggered(t) => t.voices.is_empty() && !t.tail_active(),
             LaneRuntime::Continuous(_) => true,
         })
     }
@@ -443,8 +486,15 @@ fn build_one_lane(
             let chain = graph::build_pipeline(pipeline, globals, build_ctx)?;
             Ok(LaneRuntime::Continuous(chain))
         }
-        LaneKind::Triggered { pattern, rate, voice } => {
+        LaneKind::Triggered { pattern, rate, opts, voice } => {
             let compiled = CompiledPattern::compile(pattern, globals);
+            let mut fx_env = globals.clone();
+            fx_env.insert("note".to_string(), EnvVal::Pitch(Pitch { midi: 60 }));
+            fx_env.insert("vel".to_string(), EnvVal::Num(1.0));
+            let (fx, fx_fp) = match graph::lane_synth_fx(voice, &fx_env, build_ctx)? {
+                Some((p, fp)) => (Some(Box::new(SynthFx::new(p, sample_rate))), fp),
+                None => (None, String::new()),
+            };
             let auto_vel = is_beat(pattern) && !uses_vel(voice, build_ctx.fns, 0);
             let beats = graph::rate_literal_beats(rate.0, rate.1);
             let step_seconds = beats * 60.0 / tempo;
@@ -456,6 +506,11 @@ fn build_one_lane(
                 step_index: 0,
                 voice_pipeline: voice.clone(),
                 voices: vec![],
+                opts: opts.clone(),
+                fx,
+                fx_fp,
+                old_fx: vec![],
+                last_hz: None,
                 auto_vel,
             }))
         }
@@ -525,6 +580,19 @@ fn rebuild_instance_lanes(
             // 0 から始めると、過ぎたステップをまとめて鳴らしてしまう
             if let LaneRuntime::Triggered(t) = &mut runtime {
                 t.next_step_at = inst.transport.elapsed_samples as f64;
+                // 同じ名前の前のレーンで鳴っている音（リリースや残響）は切らずに引き継ぐ
+                if let Some(idx) = old_lanes.iter().position(|(ld, _)| ld.name == lane_decl.name) {
+                    if let (_, LaneRuntime::Triggered(old)) = &mut old_lanes[idx] {
+                        t.voices.append(&mut old.voices);
+                        t.old_fx.append(&mut old.old_fx);
+                        t.last_hz = old.last_hz;
+                        match old.fx.take() {
+                            Some(f) if t.fx.is_some() && old.fx_fp == t.fx_fp => t.fx = Some(f),
+                            Some(f) if f.tail_active() => t.old_fx.push(f),
+                            _ => {}
+                        }
+                    }
+                }
             }
             new_lanes.push((lane_decl.clone(), runtime));
         }
@@ -613,35 +681,94 @@ fn process_instance(
                                 }
                                 PatternToken::Rest => unreachable!(),
                             }
-                            let mut build_ctx = graph::BuildCtx {
-                                sample_rate,
-                                tempo,
-                                bus_index,
-                                fns: fn_defs,
-                                sample_cache,
-                                samples: base_dir.clone(),
-                                gate_samples_hint: t.step_samples.max(1.0) as u64,
+                            let gate = (t.step_samples * t.opts.gate).max(1.0) as u64;
+                            let hz = match tok {
+                                PatternToken::Pitch(p) => Some(p.hz()),
+                                _ => None,
                             };
-                            match graph::build_pipeline(&t.voice_pipeline, &env, &mut build_ctx) {
-                                Ok(chain) => t.voices.push((chain, voice_gain)),
-                                Err(e) => eprintln!("stater: voice build error: {}", e),
+                            // mono：押したままの前の音があれば、それに次の音を渡す（レガート）
+                            let handed = t.opts.mono
+                                && hz.is_some_and(|hz| {
+                                    t.voices.iter_mut().rev().find(|v| v.fade.is_none()).is_some_and(|v| v.chain.legato(hz, gate, t.opts.glide, sample_rate))
+                                });
+                            if handed {
+                                t.last_hz = hz;
+                            } else {
+                                let mut build_ctx = graph::BuildCtx {
+                                    sample_rate,
+                                    tempo,
+                                    bus_index,
+                                    fns: fn_defs,
+                                    sample_cache,
+                                    samples: base_dir.clone(),
+                                    gate_samples_hint: gate,
+                                };
+                                match graph::build_pipeline(&t.voice_pipeline, &env, &mut build_ctx) {
+                                    Ok(mut chain) => {
+                                        if t.opts.mono {
+                                            if let (Some(from), Some(_)) = (t.last_hz, hz) {
+                                                chain.glide_from(from, t.opts.glide, sample_rate);
+                                            }
+                                            for v in t.voices.iter_mut() {
+                                                v.fade.get_or_insert(1.0);
+                                            }
+                                        } else {
+                                            // 同時発音数を超えたら、一番古いボイスから止める
+                                            let live = t.voices.iter().filter(|v| v.fade.is_none()).count();
+                                            let over = (live + 1).saturating_sub(t.opts.poly as usize);
+                                            for v in t.voices.iter_mut().filter(|v| v.fade.is_none()).take(over) {
+                                                v.fade = Some(1.0);
+                                            }
+                                        }
+                                        // フェード中のボイスが溜まりすぎたら、古いものから捨てる
+                                        let cap = t.opts.poly as usize * 2 + 4;
+                                        if t.voices.len() >= cap {
+                                            let drop = t.voices.len() + 1 - cap;
+                                            t.voices.drain(..drop);
+                                        }
+                                        t.voices.push(Voice { chain, gain: voice_gain, fade: None });
+                                        if hz.is_some() {
+                                            t.last_hz = hz;
+                                        }
+                                    }
+                                    Err(e) => eprintln!("stater: voice build error: {}", e),
+                                }
                             }
                         }
                     }
                 }
-                t.voices.retain_mut(|(v, g)| {
+                let fade_step = (1.0 / (STEAL_FADE_SECONDS * sample_rate)).min(1.0) as f32;
+                let mut voices_mix: Stereo = (0.0, 0.0);
+                t.voices.retain_mut(|v| {
                     let sends_before = sends_out.len();
-                    let (l, r) = v.process(ctx, (0.0, 0.0), sends_out);
-                    if *g != 1.0 {
+                    let (l, r) = v.chain.process(ctx, (0.0, 0.0), sends_out);
+                    let mut g = v.gain;
+                    if let Some(f) = &mut v.fade {
+                        *f -= fade_step;
+                        g *= f.max(0.0);
+                    }
+                    if g != 1.0 {
                         for (_, s) in &mut sends_out[sends_before..] {
-                            s.0 *= *g;
-                            s.1 *= *g;
+                            s.0 *= g;
+                            s.1 *= g;
                         }
                     }
-                    lane_mix.0 += l * *g;
-                    lane_mix.1 += r * *g;
-                    !v.finished()
+                    voices_mix.0 += l * g;
+                    voices_mix.1 += r * g;
+                    !(v.chain.finished() || v.fade.is_some_and(|f| f <= 0.0))
                 });
+                // synth.va のディレイとリバーブ（ボイスの合計に）
+                if let Some(fx) = &mut t.fx {
+                    voices_mix = fx.process(ctx, voices_mix);
+                }
+                t.old_fx.retain_mut(|fx| {
+                    let (l, r) = fx.process(ctx, (0.0, 0.0));
+                    voices_mix.0 += l;
+                    voices_mix.1 += r;
+                    fx.tail_active()
+                });
+                lane_mix.0 += voices_mix.0;
+                lane_mix.1 += voices_mix.1;
             }
         }
         if gain != 1.0 {
@@ -833,6 +960,8 @@ impl Engine {
                         env.insert("note".to_string(), EnvVal::Pitch(Pitch { midi: 60 }));
                         env.insert("vel".to_string(), EnvVal::Num(1.0));
                         graph::build_pipeline(voice, &env, &mut build_ctx)
+                            .map_err(|e| format!("state '{}' lane '{}' voice: {}", state.name, lane.name, e))?;
+                        graph::lane_synth_fx(voice, &env, &mut build_ctx)
                             .map_err(|e| format!("state '{}' lane '{}' voice: {}", state.name, lane.name, e))?;
                     }
                 }
@@ -1324,7 +1453,9 @@ impl Engine {
             TransitionCall::Goto { .. } => {
                 if let Some(mut old) = self.active.take() {
                     old.tail_only = true;
-                    let safety_total = (8.0 * self.sample_rate) as u64;
+                    // 長いリバーブは、残響が消えるまで待つ（上限 5 分。最後の 2 秒でフェードアウト）
+                    let tail = old.tail_seconds().clamp(8.0, 300.0);
+                    let safety_total = (tail * self.sample_rate) as u64;
                     self.crossfade = Some(Crossfade { old, elapsed: 0, total: safety_total, hard: true });
                 }
                 self.active = Some(new_inst);
@@ -1470,8 +1601,10 @@ impl Engine {
                 self.sample_rate,
             );
             if cf.hard {
-                master.0 += l;
-                master.1 += r;
+                let left = cf.total.saturating_sub(cf.elapsed) as f64 / self.sample_rate;
+                let g = (left / 2.0).min(1.0) as f32;
+                master.0 += l * g;
+                master.1 += r * g;
                 cf.elapsed += 1;
                 if cf.old.all_voices_finished() || cf.elapsed >= cf.total {
                     clear_crossfade = true;

@@ -76,6 +76,22 @@ stater samples list dirt      # フォルダとファイル数
 
 探す順番は次のとおり：文書の `samples: "./kit", ...`、環境変数 `STATER_SAMPLES`（`:` 区切り）、標準の置き場所（macOS では `~/Library/Application Support/Stater/samples/`。`install` はここに入れる）、SuperCollider に SuperDirt があればその Dirt-Samples。`docs/language.md` §5.3.1 と `examples/dirt.stater` を参照。
 
+## シンセ
+
+`synth.va(...)` はバーチャルアナログのポリシンセの 1 ボイス。オシレーター 2 つ（PolyBLEP。ユニゾン、サブ、ノイズ、シンク、FM、リング）、ZDF のラダー / SVF フィルター、アンプとフィルターのエンベロープ、LFO、それに最初から載っているディレイとリバーブ（非常に長い残響、フリーズ、シマー）。プリセットは音色とエフェクトの組で、`warm_pad` `brass` `pluck` `lead` `bass` `strings` `bell` `sweep` `shimmer_pad` がある。書いた引数がプリセットより優先される。トリガーモードのレーンには `rate:` と `voice` の間に `poly:` `gate:` `mono:` `glide:` を書ける。
+
+```stater
+lane bass {
+    pattern: seq(a1, ~, a1, a2, ~, a1, g1, ~)
+    rate: 1/8
+    mono: true
+    glide: 0.05
+    voice { synth.va(preset: bass, cutoff: knob(160, 60..1200, exp)) |> out }
+}
+```
+
+`docs/language.md` §5.1.3・§8.8 と `examples/synth.stater` を参照。
+
 ## プロジェクト構成
 
 このリポジトリは、言語・サウンドエンジン・エディタをまとめた Cargo workspace である。

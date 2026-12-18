@@ -369,6 +369,8 @@ fn build_builtin_node(n: &NodeExpr, env: &Env, ctx: &mut BuildCtx) -> Result<Box
             };
             Ok(Box::new(Eg::new(k)))
         }
+        (Some("synth"), "va") => build_synth_va(n, env, ctx),
+        (Some("synth"), other) => Err(format!("unknown synth.{} (only synth.va for now; line {})", other, n.line)),
         (Some("meter"), kind) => {
             if crate::dsp::meter::TapKind::from_name(kind).is_none() {
                 return Err(format!("unknown meter.{} (expected level, scope or spectrum; line {})", kind, n.line));
@@ -512,4 +514,195 @@ pub fn make_global_env(lets: &[LetDecl], tempo: f64) -> Env {
         }
     }
     env
+}
+
+
+// ---- synth.va（language.md §8.8） ----
+
+use crate::dsp::synth_fx::{FxParams, FREEZE_DECAY};
+use crate::dsp::synth_presets;
+use crate::dsp::synth_va::{AdsrTimes, FilterMode, LfoShape, SynthVa, VaConfig, VaParams, Wave};
+
+/// 名前で選ぶ引数（`osc1: "saw"` と `osc1: saw` のどちらでもよい）
+fn word_arg(args: &[Arg], env: &Env, name: &str) -> Option<String> {
+    match find_named(args, name)? {
+        Expr::Str(s) => Some(s.clone()),
+        Expr::Ident(id) if !env.contains_key(id) => Some(id.clone()),
+        _ => None,
+    }
+}
+
+/// 引数を確かめ、プリセットの値を足した引数の一覧を返す
+fn synth_args(n: &NodeExpr, env: &Env) -> Result<Vec<Arg>, String> {
+    for a in &n.args {
+        if let Arg::Named(k, _) = a {
+            if !synth_presets::PARAMS.contains(&k.as_str()) {
+                return Err(format!("synth.va has no parameter '{}' (line {})", k, n.line));
+            }
+        }
+    }
+    let preset = match find_named(&n.args, "preset") {
+        None => None,
+        Some(_) => Some(word_arg(&n.args, env, "preset").ok_or_else(|| format!("preset: expects a name like \"warm_pad\" (line {})", n.line))?),
+    };
+    synth_presets::merged_args(&n.args, preset.as_deref())
+}
+
+fn bool_arg(args: &[Arg], env: &Env, tempo: f64, name: &str) -> bool {
+    find_named(args, name).and_then(|e| try_const(e, env, tempo)).is_some_and(|v| v != 0.0)
+}
+
+fn named_param(args: &[Arg], env: &Env, ctx: &mut BuildCtx, name: &str, default: f32) -> Result<ParamSource, String> {
+    match find_named(args, name) {
+        Some(e) => build_param(e, env, ctx).map_err(|e| format!("synth.va {}: {}", name, e)),
+        None => Ok(ParamSource::Const(default)),
+    }
+}
+
+fn named_const(args: &[Arg], env: &Env, tempo: f64, name: &str, default: f64) -> Result<f64, String> {
+    match find_named(args, name) {
+        Some(e) => resolve_duration_seconds(e, env, tempo).map_err(|_| format!("synth.va {}: must be a constant value", name)),
+        None => Ok(default),
+    }
+}
+
+/// ディレイとリバーブの設定（プリセットを足した引数から）
+fn synth_fx_params(args: &[Arg], env: &Env, ctx: &mut BuildCtx) -> Result<FxParams, String> {
+    let tempo = ctx.tempo;
+    let freeze = bool_arg(args, env, tempo, "freeze");
+    let reverb_decay = if freeze { ParamSource::Const(FREEZE_DECAY as f32) } else { named_param(args, env, ctx, "reverb_decay", 3.0)? };
+    Ok(FxParams {
+        delay_seconds: named_const(args, env, tempo, "delay_time", rate_literal_to_seconds(3, 16, tempo))?,
+        delay_fb: named_param(args, env, ctx, "delay_fb", 0.4)?,
+        delay_mix: named_param(args, env, ctx, "delay_mix", 0.0)?,
+        delay_tone_hz: named_const(args, env, tempo, "delay_tone", 4000.0)?,
+        delay_pingpong: bool_arg(args, env, tempo, "delay_pingpong"),
+        reverb_size: named_const(args, env, tempo, "reverb_size", 0.7)?,
+        reverb_decay,
+        reverb_damp: named_param(args, env, ctx, "reverb_damp", 0.4)?,
+        reverb_predelay: named_const(args, env, tempo, "reverb_predelay", 0.02)?,
+        reverb_mix: named_param(args, env, ctx, "reverb_mix", 0.0)?,
+        shimmer: named_param(args, env, ctx, "shimmer", 0.0)?,
+        shimmer_pitch: named_const(args, env, tempo, "shimmer_pitch", 12.0)?,
+        dry: named_param(args, env, ctx, "dry", 1.0)?,
+    })
+}
+
+/// ディレイかリバーブが掛かる設定か（どちらも 0 の定数なら作らない）
+fn fx_in_use(args: &[Arg], env: &Env, tempo: f64) -> bool {
+    ["delay_mix", "reverb_mix", "shimmer", "freeze"].iter().any(|k| match find_named(args, k) {
+        None => false,
+        Some(e) if contains_knob(e) => true,
+        Some(e) => try_const(e, env, tempo).is_none_or(|v| v != 0.0),
+    })
+}
+
+fn build_synth_va(n: &NodeExpr, env: &Env, ctx: &mut BuildCtx) -> Result<Box<dyn Node>, String> {
+    let args = synth_args(n, env)?;
+    let args = &args[..];
+    let tempo = ctx.tempo;
+    let hz = match arg(args, "freq", 0) {
+        Some(e) => try_const(e, env, tempo).ok_or_else(|| format!("synth.va freq: must be a constant pitch or Hz (line {})", n.line))?,
+        None => match env.get("note") {
+            Some(EnvVal::Pitch(p)) => p.hz(),
+            _ => 220.0,
+        },
+    };
+    let vel = match env.get("vel") {
+        Some(EnvVal::Num(v)) => *v,
+        _ => 1.0,
+    };
+    let wave = |name: &str, default: Wave| -> Result<Wave, String> {
+        match word_arg(args, env, name) {
+            None if find_named(args, name).is_none() => Ok(default),
+            Some(w) => Wave::from_name(&w).ok_or_else(|| format!("synth.va {}: unknown wave \"{}\" (saw, square, pulse, tri, sine)", name, w)),
+            None => Err(format!("synth.va {}: expects a wave name", name)),
+        }
+    };
+    let osc1 = wave("osc1", Wave::Saw)?;
+    let osc2 = wave("osc2", Wave::Saw)?;
+    let filter = match word_arg(args, env, "filter") {
+        None => FilterMode::Lp24,
+        Some(f) => FilterMode::from_name(&f).ok_or_else(|| format!("synth.va filter: unknown \"{}\" (lp24, lp12, hp, bp, notch, off)", f))?,
+    };
+    let lfo_shape = match word_arg(args, env, "lfo_shape") {
+        None => LfoShape::Sine,
+        Some(f) => LfoShape::from_name(&f).ok_or_else(|| format!("synth.va lfo_shape: unknown \"{}\" (sine, tri, square, saw, random)", f))?,
+    };
+    let k = |name: &str, default: f64| -> Result<f64, String> { named_const(args, env, tempo, name, default) };
+    let semis = k("osc2_oct", 0.0)? * 12.0 + k("osc2_semi", 0.0)? + k("osc2_fine", 0.0)? / 100.0;
+    let lfo_hz = match find_named(args, "lfo_rate") {
+        Some(e) => resolve_rate_hz(e, env, tempo)?,
+        None => 5.0,
+    };
+    // 鍵盤を押している長さ：トリガーレーンのボイスはステップ×gate、連続レーンは離さない
+    let gate_samples = if ctx.gate_samples_hint == 0 { None } else { Some(ctx.gate_samples_hint) };
+    let cfg = VaConfig {
+        hz,
+        vel,
+        osc1,
+        osc2,
+        osc2_ratio: 2f64.powf(semis / 12.0),
+        unison: k("unison", 1.0)?.round().clamp(1.0, 8.0) as usize,
+        spread: k("spread", 0.5)? as f32,
+        sync: bool_arg(args, env, tempo, "sync"),
+        filter,
+        keytrack: k("keytrack", 0.0)?,
+        vel_amt: k("vel_amt", 0.0)?,
+        vel_sens: k("vel_sens", 0.3)?.clamp(0.0, 1.0),
+        amp: AdsrTimes { a: k("a", 0.005)?, d: k("d", 0.3)?, s: k("s", 0.8)?, r: k("r", 0.3)? },
+        fenv: AdsrTimes { a: k("fa", 0.005)?, d: k("fd", 0.3)?, s: k("fs", 0.0)?, r: k("fr", 0.3)? },
+        lfo_hz,
+        lfo_shape,
+        gate_samples,
+    };
+    let params = VaParams {
+        detune: named_param(args, env, ctx, "detune", 10.0)?,
+        osc_mix: named_param(args, env, ctx, "osc_mix", 0.0)?,
+        pw: named_param(args, env, ctx, "pw", 0.5)?,
+        sub: named_param(args, env, ctx, "sub", 0.0)?,
+        noise: named_param(args, env, ctx, "noise", 0.0)?,
+        fm: named_param(args, env, ctx, "fm", 0.0)?,
+        ring: named_param(args, env, ctx, "ring", 0.0)?,
+        cutoff: named_param(args, env, ctx, "cutoff", 2000.0)?,
+        res: named_param(args, env, ctx, "res", 0.1)?,
+        drive: named_param(args, env, ctx, "drive", 0.0)?,
+        env_amt: named_param(args, env, ctx, "env_amt", 2.0)?,
+        vib: named_param(args, env, ctx, "vib", 0.0)?,
+        lfo_cutoff: named_param(args, env, ctx, "lfo_cutoff", 0.0)?,
+        lfo_pw: named_param(args, env, ctx, "lfo_pw", 0.0)?,
+        lfo_amp: named_param(args, env, ctx, "lfo_amp", 0.0)?,
+        level: named_param(args, env, ctx, "level", 0.6)?,
+    };
+    // トリガーレーンのボイスでは、ディレイとリバーブはレーンに 1 つ（lane_synth_fx）
+    let fx = if gate_samples.is_none() && fx_in_use(args, env, tempo) { Some(synth_fx_params(args, env, ctx)?) } else { None };
+    Ok(Box::new(SynthVa::new(cfg, params, fx, ctx.sample_rate)))
+}
+
+/// トリガーレーンのボイスにある synth.va のディレイとリバーブの設定。
+/// 2 つ目の値は、設定が変わったかを比べるための文字列（同じならリロードのあとも鳴っている残響を引き継ぐ）
+pub fn lane_synth_fx(voice: &Pipeline, env: &Env, ctx: &mut BuildCtx) -> Result<Option<(FxParams, String)>, String> {
+    fn find(p: &Pipeline, env: &Env, ctx: &mut BuildCtx, depth: usize) -> Result<Option<(NodeExpr, Env)>, String> {
+        for n in &p.0 {
+            if n.namespace.as_deref() == Some("synth") && n.name == "va" {
+                return Ok(Some((n.clone(), env.clone())));
+            }
+            if n.namespace.is_none() && depth < 8 {
+                if let Some(f) = ctx.fns.get(&n.name).cloned() {
+                    let inner = bind_fn_args(&f, n, env, ctx.tempo)?;
+                    if let Some(found) = find(&f.body, &inner, ctx, depth + 1)? {
+                        return Ok(Some(found));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+    let Some((n, env)) = find(voice, env, ctx, 0)? else { return Ok(None) };
+    let args = synth_args(&n, &env)?;
+    if !fx_in_use(&args, &env, ctx.tempo) {
+        return Ok(None);
+    }
+    let fp = format!("{:?}", args.iter().filter(|a| matches!(a, Arg::Named(k, _) if k.starts_with("delay_") || k.starts_with("reverb_") || k.starts_with("shimmer") || k == "freeze" || k == "dry")).collect::<Vec<_>>());
+    Ok(Some((synth_fx_params(&args, &env, ctx)?, fp)))
 }

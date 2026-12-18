@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::lang::ast::*;
-use crate::lang::lexer::{pitch_to_midi, Lexer, SpannedToken, Token};
+use crate::lang::lexer::{pitch_to_midi, Lexer, SpannedToken, TimeUnit, Token};
 
 #[derive(Debug)]
 pub struct ParseError {
@@ -277,20 +277,76 @@ impl Parser {
             self.advance();
             self.expect(Token::Colon)?;
             let rate = self.parse_rate_literal()?;
+            let opts = self.parse_voice_opts()?;
             if !self.check_ident("voice") {
-                return Err(self.err("expected 'voice' block after 'rate' in lane"));
+                return Err(self.err("expected 'voice' block after 'rate' in lane (settings allowed in between: poly, mono, glide, gate)"));
             }
             self.advance();
             self.expect(Token::LBrace)?;
             let voice = self.parse_pipeline()?;
             self.expect(Token::RBrace)?;
-            LaneKind::Triggered { pattern, rate, voice }
+            LaneKind::Triggered { pattern, rate, opts, voice }
         } else {
             let pipeline = self.parse_pipeline()?;
             LaneKind::Continuous(pipeline)
         };
         self.expect(Token::RBrace)?;
         Ok(LaneDecl { name, kind, span: self.span_from(start) })
+    }
+
+    /// `rate:` と `voice` の間の設定（順不同、省略可）
+    fn parse_voice_opts(&mut self) -> PResult<VoiceOpts> {
+        let mut o = VoiceOpts::default();
+        loop {
+            let key = match self.peek() {
+                Token::Ident(k) if matches!(k.as_str(), "poly" | "mono" | "glide" | "gate") => k.clone(),
+                _ => break,
+            };
+            self.advance();
+            self.expect(Token::Colon)?;
+            match key.as_str() {
+                "poly" => {
+                    let n = self.parse_int()?;
+                    if !(1..=64).contains(&n) {
+                        return Err(self.err("poly: must be between 1 and 64"));
+                    }
+                    o.poly = n as u32;
+                }
+                "mono" => {
+                    o.mono = match self.peek() {
+                        Token::True => true,
+                        Token::False => false,
+                        other => return Err(self.err(format!("mono: expects true or false, got {:?}", other))),
+                    };
+                    self.advance();
+                }
+                "glide" => {
+                    o.glide = match self.peek().clone() {
+                        Token::Time(v, TimeUnit::Seconds) => {
+                            self.advance();
+                            v
+                        }
+                        Token::Time(v, TimeUnit::Ms) => {
+                            self.advance();
+                            v / 1000.0
+                        }
+                        Token::Int(_) | Token::Float(_) => self.parse_number()?,
+                        other => return Err(self.err(format!("glide: expects seconds (e.g. 0.08 or 80ms), got {:?}", other))),
+                    };
+                    if o.glide < 0.0 {
+                        return Err(self.err("glide: must not be negative"));
+                    }
+                }
+                "gate" => {
+                    o.gate = self.parse_number()?;
+                    if !(o.gate > 0.0 && o.gate <= 16.0) {
+                        return Err(self.err("gate: must be greater than 0 (1.0 = the whole step)"));
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(o)
     }
 
     fn parse_rate_literal(&mut self) -> PResult<(u32, u32)> {
