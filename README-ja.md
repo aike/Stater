@@ -3,7 +3,7 @@
 *[English](./README.md)*
 
 音楽のジェネラティブなライブコーディングのための、ステート指向言語。Rust で実装されている。
-言語設計と意味論は [`SPEC.md`](./SPEC.md) に定義されている。
+言語設計と意味論は [`docs/language.md`](./docs/language.md) に定義されている。
 
 ## ビルドと実行
 
@@ -16,7 +16,7 @@ cargo run --release -- examples/demo.stater
 `.stater` ファイルをパースして、その `entry` ステート（`entry` が省略されて
 いる場合は最初に定義されたステート）から再生を開始する。実行中にファイルを
 編集して保存すると、ファイルは監視されており自動的にホットリロードされる。
-挙動は `SPEC.md` §7.2 のルールに従う（アクティブなステートへの構造的な変更は
+挙動は `docs/language.md` §7.2 のルールに従う（アクティブなステートへの構造的な変更は
 次のループ境界で反映される、`on` 節の変更は次の小節で反映される、壊れた編集
 はリロードごと棄却され直前まで有効だったプログラムがそのまま鳴り続ける）。
 
@@ -31,27 +31,28 @@ cargo run --release -- examples/demo.stater --no-status
 
 ## プロジェクト構成
 
-- `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` — Stater 言語のトークナイザー、
-  再帰下降パーサー、AST。
-- `src/pattern.rs` — `seq` / `euclidean` / `choice` / `prob` のパターンエンジン。
-- `src/engine/` — DSP ユニットジェネレーター群（オシレーター、フィルター、
-  エンベロープジェネレーター、エフェクト、LFO、サンプル再生）と、レーン/バス
-  /ボイスの `Pipeline` AST を実行可能なノードチェーンへコンパイルする
-  `graph.rs`。
-- `src/transport.rs` — ステートインスタンスごとのテンポ／小節／ループの時計。
-- `src/runtime/state_machine.rs` — `Engine` 本体。ステートインスタンス、`on`
-  節の評価、`goto`/`fadeto` の遷移タイミングとクロスフェードのミキシング、
-  ホットリロードの差分適用ロジックを担う。
-- `src/main.rs` — CLI、`cpal` によるオーディオ出力、`notify` を使った
-  ファイル監視（再パースしたプログラムをオーディオスレッドへ供給する）。
-- `src/status.rs` — その場で上書き更新される、スクロールしないターミナル
-  ステータス行（`crossterm` ベース）。監視スレッド・オーディオスレッド・
-  表示スレッドの間で共有され、ログ出力とステータス行が互いに崩れないよう
-  調整する。
+このリポジトリは、言語・サウンドエンジン・エディタをまとめた Cargo workspace である。
+
+```
+crates/stater-core/   言語＋DSP＋ランタイム（ライブラリ。入出力を持たない）
+  src/lang/           lexer.rs, parser.rs, ast.rs
+  src/dsp/            ユニットジェネレーター群と graph.rs（Pipeline AST → ノードチェーン）
+  src/pattern.rs      seq / euclidean / choice / prob のパターンエンジン
+  src/transport.rs    ステートインスタンスごとのテンポ／小節／ループの時計
+  src/runtime/        Engine 本体（ステート、on 節、遷移、ホットリロードの差分適用）
+crates/stater/        `stater` バイナリ（CLI、cpal によるオーディオ出力、notify によるファイル監視、ステータス行）
+editor/               専用ライブコーディングエディタ lceditor（Tauri + TypeScript）
+docs/language.md      言語仕様書
+docs/protocol.md      エディタ⇔エンジンのプロトコル（ドラフト、未実装）
+docs/editor.md        エディタの仕様
+examples/             .stater のサンプル
+```
+
+ルートでの `cargo build` / `cargo run` はエンジンだけが対象。エディタは `editor/` で `npm run tauri dev` を実行する（`editor/README.md` を参照）。
 
 ## 仕様書に対する既知の簡略化点（v1）
 
-これはゼロから一気に書き上げた実装であるため、`SPEC.md` の一部の挙動は
+これはゼロから一気に書き上げた実装であるため、`docs/language.md` の一部の挙動は
 意図的に単純化したサブセットとして実装されている：
 
 - **ホットリロードの粒度は3段階ではなく2段階。** 仕様書では、連続的な数値

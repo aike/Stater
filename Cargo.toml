@@ -1,21 +1,13 @@
-[package]
-name = "stater"
+[workspace]
+resolver = "2"
+members = ["crates/stater-core", "crates/stater", "editor/src-tauri"]
+# ルートでの `cargo run` / `cargo build` は従来どおり stater エンジンを対象にする
+default-members = ["crates/stater-core", "crates/stater"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
-
-[[bin]]
-name = "stater"
-path = "src/main.rs"
-
-[dependencies]
-cpal = "0.15"
-hound = "3.5"
-notify = "6.1"
-anyhow = "1.0"
-rand = { version = "0.8", features = ["small_rng"] }
-crossbeam-channel = "0.5"
-clap = { version = "4", features = ["derive"] }
-crossterm = "0.27"
+license = "MIT"
 
 [profile.release]
 opt-level = 3

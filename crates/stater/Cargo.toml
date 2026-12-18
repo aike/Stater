@@ -1,0 +1,19 @@
+[package]
+name = "stater"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stater live coding engine (CLI, audio output, file watching)"
+
+[[bin]]
+name = "stater"
+path = "src/main.rs"
+
+[dependencies]
+stater-core = { path = "../stater-core" }
+cpal = "0.15"
+notify = "6.1"
+anyhow = "1.0"
+crossbeam-channel = "0.5"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.27"

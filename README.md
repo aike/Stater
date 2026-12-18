@@ -3,7 +3,7 @@
 *[日本語](./README-ja.md)*
 
 A state-oriented live coding language for generative music, implemented in Rust.
-The language design and semantics are specified in [`SPEC.md`](./SPEC.md).
+The language design and semantics are specified in [`docs/language.md`](./docs/language.md).
 
 ## Build & run
 
@@ -16,7 +16,7 @@ The engine opens the system's default audio output device, parses the given
 `.stater` file, and starts playing from its `entry` state (or the first
 defined state if `entry` is omitted). While it's running, edit and save the
 file — it is watched and hot-reloaded automatically, following the rules in
-`SPEC.md` §7.2 (structural changes to the active state apply at its next loop
+`docs/language.md` §7.2 (structural changes to the active state apply at its next loop
 boundary; `on`-clause changes apply at the next bar; a broken edit is rejected
 and the last valid program keeps playing).
 
@@ -30,26 +30,29 @@ cargo run --release -- examples/demo.stater --no-status
 
 ## Project layout
 
-- `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` — tokenizer, recursive-descent
-  parser, and AST for the Stater language.
-- `src/pattern.rs` — `seq` / `euclidean` / `choice` / `prob` pattern engine.
-- `src/engine/` — the DSP unit generators (oscillators, filters, envelope
-  generators, effects, LFOs, sample playback) and the `graph.rs` compiler that
-  turns a lane/bus/voice `Pipeline` AST into a runnable node chain.
-- `src/transport.rs` — per-state-instance tempo/bar/loop clock.
-- `src/runtime/state_machine.rs` — the `Engine`: state instances, `on`-clause
-  evaluation, `goto`/`fadeto` transition timing and crossfade mixing, and the
-  hot-reload diff/apply logic.
-- `src/main.rs` — CLI, `cpal` audio output, and the `notify`-based file
-  watcher that feeds re-parsed programs to the audio thread.
-- `src/status.rs` — the in-place, non-scrolling terminal status line
-  (`crossterm`-based), shared between the watcher, audio, and display
-  threads so log lines and the status line never garble each other.
+This repository is a Cargo workspace containing the language, the sound engine and the editor.
+
+```
+crates/stater-core/   language + DSP + runtime (library, no I/O)
+  src/lang/           lexer.rs, parser.rs, ast.rs
+  src/dsp/            unit generators and graph.rs (Pipeline AST -> node chains)
+  src/pattern.rs      seq / euclidean / choice / prob pattern engine
+  src/transport.rs    per-state-instance tempo/bar/loop clock
+  src/runtime/        the Engine: state instances, on-clauses, transitions, hot-reload diffing
+crates/stater/        the `stater` binary: CLI, cpal audio output, notify file watching, status line
+editor/               lceditor, the dedicated live-coding editor (Tauri + TypeScript)
+docs/language.md      language specification
+docs/protocol.md      editor <-> engine protocol (draft, not yet implemented)
+docs/editor.md        editor specification
+examples/             .stater examples
+```
+
+`cargo build` / `cargo run` at the root target the engine only; the editor is built with `npm run tauri dev` in `editor/` (see `editor/README.md`).
 
 ## Known simplifications vs. the spec (v1)
 
 This is a from-scratch, single-pass implementation, so a few corners of
-`SPEC.md` are implemented as a deliberately simpler subset rather than in
+`docs/language.md` are implemented as a deliberately simpler subset rather than in
 full:
 
 - **Hot-reload granularity is two-tier, not three-tier.** The spec describes

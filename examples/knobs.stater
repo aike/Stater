@@ -1,0 +1,14 @@
+// lceditor — ⌘↵ で保存（stater がホットリロード）
+// ノブ: 数値の後ろに /*@knob 最小 最大*/ を書く
+tempo: 120
+
+state main {
+    loop_bars: 4
+
+    lane pad {
+        osc.saw(freq: 110 /*@knob 55 440 curve=exp name=freq*/, detune: 0.08)
+            |> filter.lowpass(cutoff: 800 /*@knob 100 5000 curve=exp name=cutoff*/)
+            |> gain(0.25 /*@knob 0 1 name=gain*/)
+            |> out
+    }
+}

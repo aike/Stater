@@ -1,0 +1,59 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Manager};
+
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    fs::read_to_string(&path).map_err(|e| e.to_string())
+}
+
+/// 一時ファイルに書いてから rename する（書き込み途中で落ちても元ファイルが壊れない）
+#[tauri::command]
+fn write_text_file(path: String, contents: String) -> Result<(), String> {
+    let target = Path::new(&path);
+    let file_name = target
+        .file_name()
+        .ok_or_else(|| "invalid path".to_string())?
+        .to_string_lossy();
+    let tmp = target.with_file_name(format!(".{file_name}.lceditor-tmp"));
+    fs::write(&tmp, contents).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, target).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+fn last_file_store(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("last_file"))
+}
+
+#[tauri::command]
+fn get_last_file(app: AppHandle) -> Result<Option<String>, String> {
+    let store = last_file_store(&app)?;
+    match fs::read_to_string(store) {
+        Ok(s) if !s.trim().is_empty() => Ok(Some(s.trim().to_string())),
+        _ => Ok(None),
+    }
+}
+
+#[tauri::command]
+fn set_last_file(app: AppHandle, path: Option<String>) -> Result<(), String> {
+    let store = last_file_store(&app)?;
+    fs::write(store, path.unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            read_text_file,
+            write_text_file,
+            get_last_file,
+            set_last_file
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

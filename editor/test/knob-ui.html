@@ -1,0 +1,67 @@
+<!doctype html>
+<html><head><link rel="stylesheet" href="/src/styles.css" /></head>
+<body><div id="app"><div id="editor"></div></div>
+<script type="module">
+import { createEditor } from "/src/editor.ts";
+import { knobExtension } from "/src/widgets/knob.ts";
+import { undo } from "@codemirror/commands";
+const DOC = `$: s("bd*4").gain(1 /*@knob 0 1.2*/)
+$: note("c2").lpf(800 /*@knob 100 5000 curve=exp name=cutoff*/)
+$: s("hh").pan(0.5 /*@knob*/)
+$: s("x").gain(foo /*@knob 0 1*/)
+`;
+const changes = [];
+const view = createEditor({
+  parent: document.getElementById("editor"), doc: DOC, keys: [], onChange: () => {},
+  extra: [knobExtension({ onChange: (id, v) => changes.push([id, v]), resetValue: (id) => (id === "k0" ? 0.6 : null) })],
+});
+window.view = view;
+const knobsEls = () => [...document.querySelectorAll(".lc-knob")];
+const fire = (el, type, y, extra = {}) => {
+  const r = el.getBoundingClientRect();
+  el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: r.x + 5, clientY: y, ...extra }));
+};
+window.runUi = async () => {
+  const out = {};
+  out.knobCount = knobsEls().length;
+  out.invalidCount = document.querySelectorAll(".lc-knob-invalid").length;
+  const k = knobsEls()[0];
+  const y0 = k.getBoundingClientRect().y;
+  const x0 = k.querySelector("svg").getBoundingClientRect().x;
+  const closeParenX = () => { const r = document.createRange(); r.selectNode(k.nextSibling); return r.getBoundingClientRect().x; };
+  const p0 = closeParenX();
+  fire(k, "pointerdown", y0);
+  for (let i = 1; i <= 10; i++) fire(k, "pointermove", y0 - i * 5);   // 50px 上へ
+  fire(k, "pointerup", y0 - 50);
+  out.knobXBefore = x0; out.knobXAfter = k.querySelector("svg").getBoundingClientRect().x;
+  out.parenXBefore = p0; out.parenXAfter = closeParenX();
+  out.label = k.querySelector(".lc-knob-label").textContent;
+  out.afterDrag = view.state.doc.line(1).text;
+  out.sameDomAfterDrag = knobsEls()[0] === k;
+  undo(view);
+  out.afterUndo = view.state.doc.line(1).text;
+  // fine drag with shift on exp knob
+  const k2 = knobsEls()[1];
+  const y1 = k2.getBoundingClientRect().y;
+  fire(k2, "pointerdown", y1);
+  for (let i = 1; i <= 10; i++) fire(k2, "pointermove", y1 - i * 10);
+  fire(k2, "pointerup", y1 - 100);
+  out.expDrag = view.state.doc.line(2).text;
+  // wheel
+  const k3 = knobsEls()[2];
+  k3.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true }));
+  out.wheel = view.state.doc.line(3).text;
+  // double click reset
+  knobsEls()[0].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  out.afterDbl = view.state.doc.line(1).text;
+  // cursor touching annotation reveals raw text
+  const l1 = view.state.doc.line(1);
+  view.dispatch({ selection: { anchor: l1.to - 3 } });
+  out.knobCountWithCursorInLine1 = knobsEls().length;
+  view.dispatch({ selection: { anchor: view.state.doc.length } });
+  out.changesSample = changes.slice(0, 3).concat(changes.slice(-2));
+  out.changeCount = changes.length;
+  return out;
+};
+window.ready = true;
+</script></body></html>

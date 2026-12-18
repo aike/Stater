@@ -1,0 +1,166 @@
+:root {
+  --bg: #1e2127;
+  --panel: #16181d;
+  --fg: #abb2bf;
+  --muted: #5c6370;
+  --accent: #61afef;
+  --error: #e06c75;
+  --flash: rgba(97, 175, 239, 0.35);
+  --font-size: 16px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  overflow: hidden;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+#editor {
+  flex: 1;
+  min-height: 0;
+}
+
+#editor .cm-editor {
+  height: 100%;
+  font-size: var(--font-size);
+}
+
+#editor .cm-scroller {
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  line-height: 1.5;
+}
+
+#editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+/* 評価範囲のフラッシュ */
+.lc-flash {
+  background: var(--flash);
+  transition: background 0.2s;
+}
+
+/* エラー行 */
+.lc-error-line {
+  background: rgba(224, 108, 117, 0.15);
+  text-decoration: underline wavy var(--error);
+  text-decoration-skip-ink: none;
+}
+
+#console {
+  height: 7.5em;
+  overflow-y: auto;
+  background: var(--panel);
+  border-top: 1px solid #2c313a;
+  font: 12px/1.5 "SF Mono", Menlo, monospace;
+  padding: 4px 10px;
+}
+
+#console .log-error {
+  color: var(--error);
+}
+
+#console .log-info {
+  color: var(--muted);
+}
+
+#statusbar {
+  display: flex;
+  gap: 16px;
+  padding: 3px 10px;
+  background: var(--panel);
+  border-top: 1px solid #2c313a;
+  font: 11px/1.6 -apple-system, sans-serif;
+  color: var(--muted);
+}
+
+#status-file {
+  flex: 1;
+}
+
+#status-engine.ready {
+  color: #98c379;
+}
+
+#status-engine.error {
+  color: var(--error);
+}
+
+/* ---- ノブ ---- */
+.lc-knob {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: middle;
+  margin: 0 2px;
+  cursor: ns-resize;
+  line-height: 0;
+  touch-action: none;
+  user-select: none;
+}
+
+.lc-knob svg {
+  width: 1.4em;
+  height: 1.4em;
+  overflow: visible;
+}
+
+.lc-knob-track {
+  fill: none;
+  stroke: #3e4451;
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.lc-knob-value {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.lc-knob-pointer {
+  stroke: var(--fg);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.lc-knob:hover .lc-knob-value,
+.lc-knob.dragging .lc-knob-value {
+  stroke: #8cc8ff;
+}
+
+/* 値ラベル（数値リテラルの色に合わせる） */
+.lc-knob-label {
+  display: inline-block;
+  line-height: normal;
+  color: #d19a66;
+  font-variant-numeric: tabular-nums;
+}
+
+.lc-knob:hover .lc-knob-label,
+.lc-knob.dragging .lc-knob-label {
+  color: #f0b880;
+}
+
+.lc-knob-invalid {
+  color: #e5c07b;
+  font-size: 0.8em;
+  padding: 0 3px;
+  border: 1px dashed #e5c07b;
+  border-radius: 3px;
+  cursor: help;
+}

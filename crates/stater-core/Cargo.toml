@@ -1,0 +1,10 @@
+[package]
+name = "stater-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stater language and sound engine core (no I/O)"
+
+[dependencies]
+hound = "3.5"
+rand = { version = "0.8", features = ["small_rng"] }

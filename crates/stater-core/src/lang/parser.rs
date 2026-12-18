@@ -1,0 +1,642 @@
+use std::fmt;
+
+use crate::lang::ast::*;
+use crate::lang::lexer::{pitch_to_midi, Lexer, SpannedToken, Token};
+
+#[derive(Debug)]
+pub struct ParseError {
+    pub message: String,
+    pub line: usize,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+impl std::error::Error for ParseError {}
+
+type PResult<T> = Result<T, ParseError>;
+
+pub fn parse_source(src: &str) -> Result<Program, String> {
+    let toks = Lexer::new(src).tokenize().map_err(|e| e.to_string())?;
+    let mut p = Parser::new(toks);
+    p.parse_program().map_err(|e| e.to_string())
+}
+
+pub struct Parser {
+    toks: Vec<SpannedToken>,
+    pos: usize,
+}
+
+impl Parser {
+    pub fn new(toks: Vec<SpannedToken>) -> Self {
+        Parser { toks, pos: 0 }
+    }
+
+    fn peek(&self) -> &Token {
+        &self.toks[self.pos].tok
+    }
+
+    fn peek_at(&self, off: usize) -> &Token {
+        self.toks
+            .get(self.pos + off)
+            .map(|t| &t.tok)
+            .unwrap_or(&Token::Eof)
+    }
+
+    fn line(&self) -> usize {
+        self.toks[self.pos].line
+    }
+
+    fn advance(&mut self) -> Token {
+        let t = self.toks[self.pos].tok.clone();
+        if self.pos + 1 < self.toks.len() {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn err(&self, msg: impl Into<String>) -> ParseError {
+        ParseError { message: msg.into(), line: self.line() }
+    }
+
+    fn check_ident(&self, s: &str) -> bool {
+        matches!(self.peek(), Token::Ident(n) if n == s)
+    }
+
+    fn expect(&mut self, tok: Token) -> PResult<()> {
+        if std::mem::discriminant(self.peek()) == std::mem::discriminant(&tok) {
+            self.advance();
+            Ok(())
+        } else {
+            Err(self.err(format!("expected {:?}, found {:?}", tok, self.peek())))
+        }
+    }
+
+    fn expect_ident(&mut self) -> PResult<String> {
+        if let Token::Ident(s) = self.peek().clone() {
+            self.advance();
+            Ok(s)
+        } else {
+            Err(self.err(format!("expected identifier, found {:?}", self.peek())))
+        }
+    }
+
+    fn parse_number(&mut self) -> PResult<f64> {
+        match self.peek().clone() {
+            Token::Int(n) => {
+                self.advance();
+                Ok(n as f64)
+            }
+            Token::Float(n) => {
+                self.advance();
+                Ok(n)
+            }
+            Token::Minus => {
+                self.advance();
+                Ok(-self.parse_number()?)
+            }
+            other => Err(self.err(format!("expected number, found {:?}", other))),
+        }
+    }
+
+    fn parse_int(&mut self) -> PResult<i64> {
+        match self.peek().clone() {
+            Token::Int(n) => {
+                self.advance();
+                Ok(n)
+            }
+            other => Err(self.err(format!("expected integer, found {:?}", other))),
+        }
+    }
+
+    pub fn parse_program(&mut self) -> PResult<Program> {
+        let mut tempo = 120.0;
+        let mut entry = None;
+        let mut lets = vec![];
+        let mut fns = vec![];
+        let mut buses = vec![];
+        let mut states = vec![];
+
+        loop {
+            match self.peek().clone() {
+                Token::Eof => break,
+                Token::Ident(name) => match name.as_str() {
+                    "tempo" => {
+                        self.advance();
+                        self.expect(Token::Colon)?;
+                        tempo = self.parse_number()?;
+                    }
+                    "entry" => {
+                        self.advance();
+                        self.expect(Token::Colon)?;
+                        entry = Some(self.expect_ident()?);
+                    }
+                    "let" => {
+                        self.advance();
+                        let n = self.expect_ident()?;
+                        self.expect(Token::Eq)?;
+                        let v = self.parse_expr()?;
+                        lets.push(LetDecl { name: n, value: v });
+                    }
+                    "fn" => fns.push(self.parse_fn_decl()?),
+                    "bus" => buses.push(self.parse_bus_decl()?),
+                    "state" => states.push(self.parse_state_decl()?),
+                    other => return Err(self.err(format!("unexpected top-level item '{}'", other))),
+                },
+                other => return Err(self.err(format!("unexpected token {:?} at top level", other))),
+            }
+        }
+
+        Ok(Program { tempo, entry, lets, fns, buses, states })
+    }
+
+    fn parse_fn_decl(&mut self) -> PResult<FnDecl> {
+        self.advance(); // fn
+        let name = self.expect_ident()?;
+        self.expect(Token::LParen)?;
+        let mut params = vec![];
+        while !matches!(self.peek(), Token::RParen) {
+            params.push(self.expect_ident()?);
+            if matches!(self.peek(), Token::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+        self.expect(Token::LBrace)?;
+        let body = self.parse_pipeline()?;
+        self.expect(Token::RBrace)?;
+        Ok(FnDecl { name, params, body })
+    }
+
+    fn parse_bus_decl(&mut self) -> PResult<BusDecl> {
+        self.advance(); // bus
+        let name = self.expect_ident()?;
+        self.expect(Token::LBrace)?;
+        let body = self.parse_pipeline()?;
+        self.expect(Token::RBrace)?;
+        Ok(BusDecl { name, body })
+    }
+
+    fn parse_state_decl(&mut self) -> PResult<StateDecl> {
+        self.advance(); // state
+        let name = self.expect_ident()?;
+        self.expect(Token::LBrace)?;
+        let mut tempo = None;
+        let mut loop_bars = 4u32;
+        let mut lanes = vec![];
+        let mut on_clauses = vec![];
+        loop {
+            match self.peek().clone() {
+                Token::RBrace => break,
+                Token::Ident(id) => match id.as_str() {
+                    "tempo" => {
+                        self.advance();
+                        self.expect(Token::Colon)?;
+                        tempo = Some(self.parse_number()?);
+                    }
+                    "loop_bars" => {
+                        self.advance();
+                        self.expect(Token::Colon)?;
+                        loop_bars = self.parse_int()? as u32;
+                    }
+                    "lane" => lanes.push(self.parse_lane_decl()?),
+                    "on" => on_clauses.push(self.parse_on_clause()?),
+                    other => return Err(self.err(format!("unexpected token in state body: '{}'", other))),
+                },
+                other => return Err(self.err(format!("unexpected token in state body: {:?}", other))),
+            }
+        }
+        self.expect(Token::RBrace)?;
+        Ok(StateDecl { name, tempo, loop_bars, lanes, on_clauses })
+    }
+
+    fn parse_lane_decl(&mut self) -> PResult<LaneDecl> {
+        self.advance(); // lane
+        let name = self.expect_ident()?;
+        self.expect(Token::LBrace)?;
+        let kind = if self.check_ident("pattern") {
+            self.advance();
+            self.expect(Token::Colon)?;
+            let pattern = self.parse_pattern_expr()?;
+            if !self.check_ident("rate") {
+                return Err(self.err("expected 'rate' after 'pattern' in lane"));
+            }
+            self.advance();
+            self.expect(Token::Colon)?;
+            let rate = self.parse_rate_literal()?;
+            if !self.check_ident("voice") {
+                return Err(self.err("expected 'voice' block after 'rate' in lane"));
+            }
+            self.advance();
+            self.expect(Token::LBrace)?;
+            let voice = self.parse_pipeline()?;
+            self.expect(Token::RBrace)?;
+            LaneKind::Triggered { pattern, rate, voice }
+        } else {
+            let pipeline = self.parse_pipeline()?;
+            LaneKind::Continuous(pipeline)
+        };
+        self.expect(Token::RBrace)?;
+        Ok(LaneDecl { name, kind })
+    }
+
+    fn parse_rate_literal(&mut self) -> PResult<(u32, u32)> {
+        match self.peek().clone() {
+            Token::Rate(n, d) => {
+                self.advance();
+                Ok((n, d))
+            }
+            other => Err(self.err(format!("expected rate literal like 1/16, found {:?}", other))),
+        }
+    }
+
+    fn parse_pattern_expr(&mut self) -> PResult<PatternExpr> {
+        let name = self.expect_ident()?;
+        self.expect(Token::LParen)?;
+        let result = match name.as_str() {
+            "seq" => PatternExpr::Seq(self.parse_pattern_token_list()?),
+            "choice" => PatternExpr::Choice(self.parse_pattern_token_list()?),
+            "euclidean" => {
+                let hits = self.parse_int()? as u32;
+                self.expect(Token::Comma)?;
+                let steps = self.parse_int()? as u32;
+                let rotate = if matches!(self.peek(), Token::Comma) {
+                    self.advance();
+                    self.parse_int()? as u32
+                } else {
+                    0
+                };
+                PatternExpr::Euclidean { hits, steps, rotate }
+            }
+            "prob" => {
+                let p = self.parse_number()?;
+                self.expect(Token::Comma)?;
+                let inner = self.parse_pattern_expr()?;
+                PatternExpr::Prob(p, Box::new(inner))
+            }
+            other => return Err(self.err(format!("unknown pattern function '{}'", other))),
+        };
+        self.expect(Token::RParen)?;
+        Ok(result)
+    }
+
+    fn parse_pattern_token_list(&mut self) -> PResult<Vec<PatternToken>> {
+        let mut out = vec![];
+        while !matches!(self.peek(), Token::RParen) {
+            out.push(self.parse_pattern_token()?);
+            if matches!(self.peek(), Token::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn parse_pattern_token(&mut self) -> PResult<PatternToken> {
+        match self.peek().clone() {
+            Token::Tilde => {
+                self.advance();
+                Ok(PatternToken::Rest)
+            }
+            Token::Ident(s) if s == "x" => {
+                self.advance();
+                Ok(PatternToken::Hit)
+            }
+            Token::Pitch { letter, accidental, octave } => {
+                self.advance();
+                Ok(PatternToken::Pitch(Pitch { midi: pitch_to_midi(letter, accidental, octave) }))
+            }
+            Token::MidiNote(n) => {
+                self.advance();
+                Ok(PatternToken::Pitch(Pitch { midi: n as i32 }))
+            }
+            Token::Int(n) => {
+                self.advance();
+                Ok(PatternToken::Num(n as f64))
+            }
+            Token::Float(n) => {
+                self.advance();
+                Ok(PatternToken::Num(n))
+            }
+            other => Err(self.err(format!("invalid pattern token {:?}", other))),
+        }
+    }
+
+    fn parse_on_clause(&mut self) -> PResult<OnClause> {
+        let line = self.line();
+        self.advance(); // on
+        let condition = self.parse_expr()?;
+        self.expect(Token::FatArrow)?;
+        let action = self.parse_transition_call()?;
+        Ok(OnClause { condition, action, line })
+    }
+
+    fn parse_transition_call(&mut self) -> PResult<TransitionCall> {
+        let name = self.expect_ident()?;
+        self.expect(Token::LParen)?;
+        let state = self.expect_ident()?;
+        let result = match name.as_str() {
+            "goto" => {
+                let timing = if matches!(self.peek(), Token::Comma) {
+                    self.advance();
+                    self.parse_timing_literal()?
+                } else {
+                    Timing::LoopEnd
+                };
+                TransitionCall::Goto { state, timing }
+            }
+            "fadeto" => {
+                let time = if matches!(self.peek(), Token::Comma) {
+                    self.advance();
+                    self.parse_time_literal()?
+                } else {
+                    TimeLit::default()
+                };
+                TransitionCall::Fadeto { state, time }
+            }
+            other => return Err(self.err(format!("unknown transition '{}', expected goto or fadeto", other))),
+        };
+        self.expect(Token::RParen)?;
+        Ok(result)
+    }
+
+    fn parse_timing_literal(&mut self) -> PResult<Timing> {
+        let name = self.expect_ident()?;
+        match name.as_str() {
+            "loop_end" => Ok(Timing::LoopEnd),
+            "bar" => Ok(Timing::Bar),
+            "immediate" => Ok(Timing::Immediate),
+            other => Err(self.err(format!("unknown timing '{}', expected loop_end/bar/immediate", other))),
+        }
+    }
+
+    fn parse_time_literal(&mut self) -> PResult<TimeLit> {
+        match self.peek().clone() {
+            Token::Time(v, u) => {
+                self.advance();
+                Ok(TimeLit { value: v, unit: u })
+            }
+            other => Err(self.err(format!("expected time literal (e.g. 4bars), found {:?}", other))),
+        }
+    }
+
+    fn parse_pipeline(&mut self) -> PResult<Pipeline> {
+        let mut nodes = vec![self.parse_node_expr()?];
+        while matches!(self.peek(), Token::Pipe) {
+            self.advance();
+            nodes.push(self.parse_node_expr()?);
+        }
+        Ok(Pipeline(nodes))
+    }
+
+    fn parse_node_expr(&mut self) -> PResult<NodeExpr> {
+        let line = self.line();
+        let name1 = self.expect_ident()?;
+        let (namespace, name) = if matches!(self.peek(), Token::Dot) {
+            self.advance();
+            let name2 = self.expect_ident()?;
+            (Some(name1), name2)
+        } else {
+            (None, name1)
+        };
+        let args = if matches!(self.peek(), Token::LParen) {
+            self.advance();
+            let a = self.parse_arg_list()?;
+            self.expect(Token::RParen)?;
+            a
+        } else {
+            vec![]
+        };
+        Ok(NodeExpr { namespace, name, args, line })
+    }
+
+    fn parse_arg_list(&mut self) -> PResult<Vec<Arg>> {
+        let mut out = vec![];
+        while !matches!(self.peek(), Token::RParen) {
+            if let Token::Ident(name) = self.peek().clone() {
+                if matches!(self.peek_at(1), Token::Colon) {
+                    self.advance(); // ident
+                    self.advance(); // colon
+                    let val = self.parse_expr()?;
+                    out.push(Arg::Named(name, val));
+                    if matches!(self.peek(), Token::Comma) {
+                        self.advance();
+                        continue;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let val = self.parse_expr()?;
+            out.push(Arg::Positional(val));
+            if matches!(self.peek(), Token::Comma) {
+                self.advance();
+                continue;
+            } else {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    // expr precedence: or > and > not > comparison > additive > multiplicative > unary > postfix > primary
+    fn parse_expr(&mut self) -> PResult<Expr> {
+        self.parse_or()
+    }
+
+    fn parse_or(&mut self) -> PResult<Expr> {
+        let mut lhs = self.parse_and()?;
+        while matches!(self.peek(), Token::Or) {
+            self.advance();
+            let rhs = self.parse_and()?;
+            lhs = Expr::BinOp(Box::new(lhs), BinOp::Or, Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn parse_and(&mut self) -> PResult<Expr> {
+        let mut lhs = self.parse_not()?;
+        while matches!(self.peek(), Token::And) {
+            self.advance();
+            let rhs = self.parse_not()?;
+            lhs = Expr::BinOp(Box::new(lhs), BinOp::And, Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn parse_not(&mut self) -> PResult<Expr> {
+        if matches!(self.peek(), Token::Not) {
+            self.advance();
+            let e = self.parse_not()?;
+            return Ok(Expr::UnaryNot(Box::new(e)));
+        }
+        self.parse_cmp()
+    }
+
+    fn parse_cmp(&mut self) -> PResult<Expr> {
+        let lhs = self.parse_additive()?;
+        let op = match self.peek() {
+            Token::EqEq => Some(BinOp::Eq),
+            Token::NotEq => Some(BinOp::Neq),
+            Token::Gt => Some(BinOp::Gt),
+            Token::Lt => Some(BinOp::Lt),
+            Token::Ge => Some(BinOp::Ge),
+            Token::Le => Some(BinOp::Le),
+            _ => None,
+        };
+        if let Some(op) = op {
+            self.advance();
+            let rhs = self.parse_additive()?;
+            return Ok(Expr::BinOp(Box::new(lhs), op, Box::new(rhs)));
+        }
+        Ok(lhs)
+    }
+
+    fn parse_additive(&mut self) -> PResult<Expr> {
+        let mut lhs = self.parse_mul()?;
+        loop {
+            let op = match self.peek() {
+                Token::Plus => Some(BinOp::Add),
+                Token::Minus => Some(BinOp::Sub),
+                _ => None,
+            };
+            if let Some(op) = op {
+                self.advance();
+                let rhs = self.parse_mul()?;
+                lhs = Expr::BinOp(Box::new(lhs), op, Box::new(rhs));
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_mul(&mut self) -> PResult<Expr> {
+        let mut lhs = self.parse_unary()?;
+        loop {
+            let op = match self.peek() {
+                Token::Star => Some(BinOp::Mul),
+                Token::Slash => Some(BinOp::Div),
+                _ => None,
+            };
+            if let Some(op) = op {
+                self.advance();
+                let rhs = self.parse_unary()?;
+                lhs = Expr::BinOp(Box::new(lhs), op, Box::new(rhs));
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self) -> PResult<Expr> {
+        if matches!(self.peek(), Token::Minus) {
+            self.advance();
+            let e = self.parse_unary()?;
+            return Ok(Expr::Neg(Box::new(e)));
+        }
+        self.parse_postfix()
+    }
+
+    fn parse_postfix(&mut self) -> PResult<Expr> {
+        let mut e = self.parse_primary()?;
+        while matches!(self.peek(), Token::Dot) {
+            self.advance();
+            let member = self.expect_ident()?;
+            e = Expr::Member(Box::new(e), member);
+        }
+        Ok(e)
+    }
+
+    fn parse_primary(&mut self) -> PResult<Expr> {
+        match self.peek().clone() {
+            Token::Int(n) => {
+                self.advance();
+                Ok(Expr::Num(n as f64))
+            }
+            Token::Float(n) => {
+                self.advance();
+                Ok(Expr::Num(n))
+            }
+            Token::Str(s) => {
+                self.advance();
+                Ok(Expr::Str(s))
+            }
+            Token::True => {
+                self.advance();
+                Ok(Expr::Bool(true))
+            }
+            Token::False => {
+                self.advance();
+                Ok(Expr::Bool(false))
+            }
+            Token::Pitch { letter, accidental, octave } => {
+                self.advance();
+                Ok(Expr::Pitch(Pitch { midi: pitch_to_midi(letter, accidental, octave) }))
+            }
+            Token::MidiNote(n) => {
+                self.advance();
+                Ok(Expr::Pitch(Pitch { midi: n as i32 }))
+            }
+            Token::Time(v, u) => {
+                self.advance();
+                Ok(Expr::Time(TimeLit { value: v, unit: u }))
+            }
+            Token::Rate(n, d) => {
+                self.advance();
+                Ok(Expr::Rate(n, d))
+            }
+            Token::LBracket => {
+                self.advance();
+                let mut items = vec![];
+                while !matches!(self.peek(), Token::RBracket) {
+                    items.push(self.parse_expr()?);
+                    if matches!(self.peek(), Token::Comma) {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(Token::RBracket)?;
+                Ok(Expr::List(items))
+            }
+            Token::LParen => {
+                self.advance();
+                let e = self.parse_expr()?;
+                self.expect(Token::RParen)?;
+                Ok(e)
+            }
+            Token::Ident(name) => {
+                let line = self.line();
+                self.advance();
+                if matches!(self.peek(), Token::Dot) {
+                    // Ident '.' Ident ['(' args ')']  => namespaced node call, or plain member access
+                    self.advance(); // dot
+                    let member = self.expect_ident()?;
+                    if matches!(self.peek(), Token::LParen) {
+                        self.advance();
+                        let args = self.parse_arg_list()?;
+                        self.expect(Token::RParen)?;
+                        return Ok(Expr::Node(NodeExpr { namespace: Some(name), name: member, args, line }));
+                    } else {
+                        return Ok(Expr::Member(Box::new(Expr::Ident(name)), member));
+                    }
+                }
+                if matches!(self.peek(), Token::LParen) {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect(Token::RParen)?;
+                    return Ok(Expr::Node(NodeExpr { namespace: None, name, args, line }));
+                }
+                Ok(Expr::Ident(name))
+            }
+            other => Err(self.err(format!("unexpected token {:?} in expression", other))),
+        }
+    }
+}

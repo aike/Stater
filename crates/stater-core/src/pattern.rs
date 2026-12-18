@@ -1,0 +1,151 @@
+use crate::lang::ast::{PatternExpr, PatternToken};
+use rand::Rng;
+
+pub enum CompiledPattern {
+    Seq(Vec<PatternToken>),
+    Euclidean(Vec<bool>),
+    Choice(Vec<PatternToken>),
+    Prob(f64, Box<CompiledPattern>),
+}
+
+impl CompiledPattern {
+    pub fn compile(expr: &PatternExpr) -> Self {
+        match expr {
+            PatternExpr::Seq(toks) => CompiledPattern::Seq(toks.clone()),
+            PatternExpr::Choice(toks) => CompiledPattern::Choice(toks.clone()),
+            PatternExpr::Euclidean { hits, steps, rotate } => {
+                CompiledPattern::Euclidean(euclidean_bools(*hits as usize, *steps as usize, *rotate as usize))
+            }
+            PatternExpr::Prob(p, inner) => CompiledPattern::Prob(*p, Box::new(CompiledPattern::compile(inner))),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            CompiledPattern::Seq(t) => t.len().max(1),
+            CompiledPattern::Euclidean(b) => b.len().max(1),
+            CompiledPattern::Choice(t) => t.len().max(1),
+            CompiledPattern::Prob(_, inner) => inner.len(),
+        }
+    }
+
+    pub fn step_value(&self, index: usize, rng: &mut impl Rng) -> PatternToken {
+        match self {
+            CompiledPattern::Seq(t) => {
+                if t.is_empty() {
+                    PatternToken::Rest
+                } else {
+                    t[index % t.len()]
+                }
+            }
+            CompiledPattern::Euclidean(b) => {
+                if b.is_empty() {
+                    PatternToken::Rest
+                } else if b[index % b.len()] {
+                    PatternToken::Hit
+                } else {
+                    PatternToken::Rest
+                }
+            }
+            CompiledPattern::Choice(t) => {
+                if t.is_empty() {
+                    PatternToken::Rest
+                } else {
+                    t[rng.gen_range(0..t.len())]
+                }
+            }
+            CompiledPattern::Prob(p, inner) => {
+                let v = inner.step_value(index, rng);
+                match v {
+                    PatternToken::Rest => PatternToken::Rest,
+                    other => {
+                        if rng.gen::<f64>() < *p {
+                            other
+                        } else {
+                            PatternToken::Rest
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Bjorklund's algorithm: distributes `hits` pulses as evenly as possible
+/// across `steps` slots, then rotates so the first slot is a hit, plus an
+/// additional user-specified rotation.
+fn euclidean_bools(hits: usize, steps: usize, rotate: usize) -> Vec<bool> {
+    if steps == 0 {
+        return vec![];
+    }
+    let hits = hits.min(steps);
+    if hits == 0 {
+        return vec![false; steps];
+    }
+    if hits == steps {
+        return vec![true; steps];
+    }
+
+    let mut counts = vec![];
+    let mut remainders = vec![hits];
+    let mut divisor = steps - hits;
+    let mut level = 0usize;
+    loop {
+        counts.push(divisor / remainders[level]);
+        remainders.push(divisor % remainders[level]);
+        divisor = remainders[level];
+        level += 1;
+        if remainders[level] <= 1 {
+            break;
+        }
+    }
+    counts.push(divisor);
+
+    fn build(level: i32, counts: &[usize], remainders: &[usize], pattern: &mut Vec<bool>) {
+        if level == -1 {
+            pattern.push(false);
+        } else if level == -2 {
+            pattern.push(true);
+        } else {
+            let lvl = level as usize;
+            for _ in 0..counts[lvl] {
+                build(level - 1, counts, remainders, pattern);
+            }
+            if remainders[lvl] != 0 {
+                build(level - 2, counts, remainders, pattern);
+            }
+        }
+    }
+
+    let mut pattern = vec![];
+    build(level as i32, &counts, &remainders, &mut pattern);
+
+    let first_hit = pattern.iter().position(|&b| b).unwrap_or(0);
+    pattern.rotate_left(first_hit);
+
+    let len = pattern.len();
+    if len > 0 {
+        pattern.rotate_left(rotate % len);
+    }
+    pattern
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn euclidean_3_8_matches_tresillo() {
+        // The canonical 3-in-8 Cuban tresillo pattern: x..x..x.
+        let p = euclidean_bools(3, 8, 0);
+        let expected = vec![true, false, false, true, false, false, true, false];
+        assert_eq!(p, expected);
+    }
+
+    #[test]
+    fn euclidean_4_16() {
+        let p = euclidean_bools(4, 16, 0);
+        assert_eq!(p.iter().filter(|&&b| b).count(), 4);
+        assert_eq!(p.len(), 16);
+    }
+}

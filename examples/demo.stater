@@ -88,4 +88,3 @@ state drop {
     on loop_count >= 8 and random() < 0.3 => fadeto(intro, 8bars)
 }
 
-! fadeto(build, 4bars)
