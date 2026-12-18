@@ -119,11 +119,11 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 function drawKnob(svg: SVGSVGElement, norm: number) {
   const r = SIZE / 2 - 2.5;
   const end = START + SWEEP * norm;
-  const [track, value, pointer] = Array.from(svg.children) as SVGElement[];
+  const [, track, value, pointer] = Array.from(svg.children) as SVGElement[];
   track.setAttribute("d", arcPath(r, START, START + SWEEP));
   value.setAttribute("d", norm > 0.001 ? arcPath(r, START, end) : "");
   const c = SIZE / 2;
-  const [px, py] = polar(c, c, r - 4, end);
+  const [px, py] = polar(c, c, r - 3.5, end);
   pointer.setAttribute("x1", String(c));
   pointer.setAttribute("y1", String(c));
   pointer.setAttribute("x2", String(px));
@@ -155,6 +155,12 @@ class KnobWidget extends WidgetType {
     svg.setAttribute("width", String(SIZE));
     svg.setAttribute("height", String(SIZE));
     svg.setAttribute("viewBox", `0 0 ${SIZE} ${SIZE}`);
+    const body = document.createElementNS(SVG_NS, "circle");
+    body.setAttribute("class", "lc-knob-body");
+    body.setAttribute("cx", String(SIZE / 2));
+    body.setAttribute("cy", String(SIZE / 2));
+    body.setAttribute("r", String(SIZE / 2 - 5));
+    svg.appendChild(body);
     for (const [tag, cls] of [
       ["path", "lc-knob-track"],
       ["path", "lc-knob-value"],

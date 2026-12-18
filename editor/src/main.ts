@@ -298,6 +298,7 @@ stateBar.update(view.state);
 
 const commandLine = setupCommandLine({
   input: $("cmd") as HTMLInputElement,
+  result: $("cmd-result"),
   run: (text) => engine.command(text),
   back: () => view.focus(),
 });

@@ -99,32 +99,137 @@ body {
   background-image: repeating-linear-gradient(180deg, transparent 0 3px, var(--bg) 3px 6px);
 }
 
-/* 1 行実行フィールド */
+/* 1 行実行フィールド（ライブコマンド） */
 #cmdline {
+  --live: #c678dd;
   display: flex;
   align-items: center;
-  gap: 6px;
-  background: var(--panel);
+  gap: 10px;
+  background: linear-gradient(180deg, #1b1e24, var(--panel));
   border-top: 1px solid #2c313a;
-  padding: 3px 10px;
-  font: 13px/1.5 "SF Mono", Menlo, monospace;
+  padding: 7px 10px;
+  font: 14px/1.5 "SF Mono", Menlo, monospace;
+}
+.cmd-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(198, 120, 221, 0.14);
+  color: var(--live);
+  font: 600 11px/1.6 -apple-system, sans-serif;
+  letter-spacing: 0.12em;
+  cursor: text;
+  user-select: none;
+}
+.cmd-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--live);
+  box-shadow: 0 0 6px var(--live);
+}
+.cmd-box {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 10px;
+  background: #0f1115;
+  border: 1px solid #3a3f4b;
+  border-radius: 6px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+#cmdline:hover .cmd-box {
+  border-color: #4b5263;
+}
+#cmdline:focus-within .cmd-box {
+  border-color: var(--live);
+  box-shadow: 0 0 0 3px rgba(198, 120, 221, 0.22);
 }
 #cmdline .prompt {
-  color: var(--accent);
+  color: var(--live);
+  font-weight: 700;
 }
 #cmd {
   flex: 1;
+  min-width: 0;
   background: transparent;
   border: none;
   outline: none;
-  color: var(--fg);
+  color: #e6e9ef;
   font: inherit;
+  caret-color: var(--live);
 }
 #cmd::placeholder {
-  color: var(--muted);
+  color: #6b7280;
 }
 #cmd.failed {
   color: var(--error);
+}
+.cmd-result {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #98c379;
+}
+.cmd-result.failed {
+  color: var(--error);
+}
+.cmd-keys {
+  flex: none;
+  font: 11px/1.6 -apple-system, sans-serif;
+  color: var(--muted);
+}
+.cmd-keys kbd {
+  display: inline-block;
+  padding: 0 5px;
+  margin: 0 1px 0 6px;
+  border: 1px solid #3e4451;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font: 11px/1.4 -apple-system, sans-serif;
+  color: var(--fg);
+  background: #21252b;
+}
+.cmd-keys-active,
+#cmdline:focus-within .cmd-keys-idle {
+  display: none;
+}
+#cmdline:focus-within .cmd-keys-active {
+  display: inline;
+}
+/* 実行した直後：成功は緑、失敗は赤で光らせ、失敗は横に揺らす */
+#cmdline.ran-ok .cmd-box {
+  animation: cmd-ok 0.6s ease-out;
+}
+#cmdline.ran-failed .cmd-box {
+  animation: cmd-failed 0.6s ease-out, cmd-shake 0.3s;
+}
+@keyframes cmd-ok {
+  from {
+    border-color: #98c379;
+    box-shadow: 0 0 0 4px rgba(152, 195, 121, 0.35);
+  }
+}
+@keyframes cmd-failed {
+  from {
+    border-color: var(--error);
+    box-shadow: 0 0 0 4px rgba(224, 108, 117, 0.35);
+  }
+}
+@keyframes cmd-shake {
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
 }
 
 #console {
@@ -170,62 +275,84 @@ body {
 .lc-knob {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   vertical-align: middle;
   margin: 0 2px;
+  padding: 1px 6px 1px 2px;
+  border-radius: 999px;
+  background: rgba(97, 175, 239, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(97, 175, 239, 0.28);
   cursor: ns-resize;
   line-height: 0;
   touch-action: none;
   user-select: none;
+  transition: background 0.12s, box-shadow 0.12s;
+}
+.lc-knob:hover,
+.lc-knob.dragging {
+  background: rgba(97, 175, 239, 0.2);
+  box-shadow: inset 0 0 0 1px rgba(97, 175, 239, 0.6);
 }
 
 /* まだ評価していないノブ：音には反映されない（protocol.md §8.3） */
 .lc-knob.lc-knob-unevaluated {
-  opacity: 0.45;
+  opacity: 0.5;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px #4b5263;
+  filter: saturate(0.3);
 }
 
 .lc-knob svg {
-  width: 1.4em;
-  height: 1.4em;
+  width: 1.55em;
+  height: 1.55em;
   overflow: visible;
+}
+
+.lc-knob-body {
+  fill: #2a2f38;
+  stroke: #12141a;
+  stroke-width: 1;
 }
 
 .lc-knob-track {
   fill: none;
   stroke: #3e4451;
-  stroke-width: 3;
+  stroke-width: 3.2;
   stroke-linecap: round;
 }
 
 .lc-knob-value {
   fill: none;
   stroke: var(--accent);
-  stroke-width: 3;
+  stroke-width: 3.2;
   stroke-linecap: round;
+  filter: drop-shadow(0 0 2px rgba(97, 175, 239, 0.8));
 }
 
 .lc-knob-pointer {
-  stroke: var(--fg);
-  stroke-width: 1.5;
+  stroke: #ffffff;
+  stroke-width: 2;
   stroke-linecap: round;
 }
 
 .lc-knob:hover .lc-knob-value,
 .lc-knob.dragging .lc-knob-value {
   stroke: #8cc8ff;
+  filter: drop-shadow(0 0 3px rgba(140, 200, 255, 0.95));
 }
 
 /* 値ラベル（数値リテラルの色に合わせる） */
 .lc-knob-label {
   display: inline-block;
   line-height: normal;
-  color: #d19a66;
+  color: #e5b07e;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .lc-knob:hover .lc-knob-label,
 .lc-knob.dragging .lc-knob-label {
-  color: #f0b880;
+  color: #ffc990;
 }
 
 .lc-knob-invalid {

@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- ノブとライブコマンド欄の見た目の確認用（エンジン不要）：examples/synth.stater の knob(...) をノブにする。
+     ?focus でコマンド欄にフォーカス、?failed で失敗の表示 -->
+<html><head><meta charset="UTF-8" /><link rel="stylesheet" href="/src/styles.css" /></head>
+<body><div id="app">
+<div id="editor"></div>
+<div id="cmdline">
+  <label class="cmd-badge" for="cmd"><span class="cmd-dot"></span>LIVE</label>
+  <div class="cmd-box"><span class="prompt">›</span>
+    <input id="cmd" type="text" spellcheck="false" autocomplete="off" placeholder="ライブコマンド　例: fadeto(build, 8bars) / goto(drop, bar)" />
+    <span class="cmd-result" id="cmd-result"></span></div>
+  <span class="cmd-keys cmd-keys-idle"><kbd>⌘L</kbd> で入力</span>
+  <span class="cmd-keys cmd-keys-active"><kbd>↵</kbd> 実行 <kbd>↑↓</kbd> 履歴 <kbd>Esc</kbd> 戻る</span>
+</div>
+<div id="statusbar"><span id="status-engine" class="ready">engine: ready</span><span id="status-file">synth.stater</span></div>
+</div>
+<script type="module">
+import { createEditor } from "/src/editor.ts";
+import { knobExtension, controlsField, setControls, setMarkers } from "/src/widgets/knob.ts";
+import src from "../../examples/synth.stater?raw";
+const view = createEditor({ parent: document.getElementById("editor"), doc: src, keys: [], onUpdate: () => {},
+  extra: [controlsField, knobExtension({ onChange: () => {} })] });
+const controls = [], markers = [];
+const re = /knob\(([-\d.]+)(?:,\s*([-\d.]+)\.\.([-\d.]+))?(?:,\s*exp)?\)/g;
+let m, n = 0;
+while ((m = re.exec(src))) {
+  const vfrom = m.index + 5, vto = vfrom + m[1].length;
+  const id = "k" + n++;
+  const c = { id, kind: "knob", label: "k", from: m.index, to: m.index + m[0].length, vfrom, vto,
+    min: m[2] ? +m[2] : 0, max: m[3] ? +m[3] : 1, curve: m[0].includes("exp") ? "exp" : "lin", step: null, precision: m[1].includes(".") ? m[1].split(".")[1].length : 0 };
+  controls.push(c);
+  if (n !== 2) markers.push({ id, value: +m[1], from: c.from, to: c.to }); // 2 つ目は未評価
+}
+view.dispatch({ effects: [setControls.of(controls), setMarkers.of({ within: [{ from: 0, to: src.length }], add: markers })] });
+const res = document.getElementById("cmd-result");
+if (location.search.includes("failed")) { res.textContent = "✗ goto(nowhere)"; res.classList.add("failed"); document.getElementById("cmd").value = "goto(nowhere)"; }
+else { res.textContent = "✓ fadeto(pulse, 2bars)"; }
+if (location.search.includes("focus")) document.getElementById("cmd").focus();
+requestAnimationFrame(() => { view.scrollDOM.scrollTop = view.lineBlockAt(src.indexOf("lane arp")).top - 10; window.ready = true; });
+</script></body></html>
