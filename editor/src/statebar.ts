@@ -16,6 +16,29 @@ export interface StateBarActions {
   isMuted(id: string): boolean;
   /** 表示中のトラックのメーターを購読する */
   subscribeMeters(ids: string[]): void;
+  /** ヘッダのボタン：カーソルのブロックを評価（⌘↵）、全体を評価して再生（⌘⇧↵）、止める（⌘.） */
+  evaluate(): void;
+  start(): void;
+  stop(): void;
+}
+
+/** ヘッダのボタン。押してもエディタからフォーカスを奪わない（カーソル位置で評価するため） */
+function headerButton(cls: string, icon: string, label: string, keys: string, title: string, onClick: () => void) {
+  const b = document.createElement("button");
+  b.className = `sb-btn ${cls}`;
+  b.title = title;
+  const i = document.createElement("span");
+  i.className = "sb-btn-icon";
+  i.textContent = icon;
+  const l = document.createElement("span");
+  l.className = "sb-btn-label";
+  l.textContent = label;
+  const k = document.createElement("kbd");
+  k.textContent = keys;
+  b.append(i, l, k);
+  b.addEventListener("mousedown", (e) => e.preventDefault());
+  b.addEventListener("click", onClick);
+  return b;
 }
 
 /** メーターの表示：dBFS の範囲 */
@@ -67,10 +90,26 @@ export class StateBar {
   private lastKey = "";
   private meters = new Map<string, TrackMeter>();
 
+  /** 左端の eval と、右端のスタート・ストップ（作り直さない） */
+  private readonly rows: HTMLElement;
+  private readonly startBtn: HTMLButtonElement;
+  private readonly stopBtn: HTMLButtonElement;
+
   constructor(
-    private readonly el: HTMLElement,
+    el: HTMLElement,
     private readonly actions: StateBarActions,
-  ) {}
+  ) {
+    const evalBtn = headerButton("sb-eval", "↵", "Eval", "⌘↵", "カーソルのあるブロックを評価する（⌘↵）", () => actions.evaluate());
+    this.rows = document.createElement("div");
+    this.rows.className = "sb-rows";
+    // スタートとストップは eval から離して右端に置く（うっかり押さないように）
+    const transport = document.createElement("div");
+    transport.className = "sb-transport";
+    this.startBtn = headerButton("sb-start", "▶", "Start", "⌘⇧↵", "全体を評価して再生する（⌘⇧↵）", () => actions.start());
+    this.stopBtn = headerButton("sb-stop", "■", "Stop", "⌘.", "すべて止める（⌘.）", () => actions.stop());
+    transport.append(this.startBtn, this.stopBtn);
+    el.replaceChildren(evalBtn, this.rows, transport);
+  }
 
   /** 毎フレーム動かす部分（拍の点、遷移までの残り） */
   private live: { dots?: HTMLElement; next?: { el: HTMLElement; label: string; atBeat: number }; pos?: BarPos | null; lastBeat: number; lastText?: string } = { lastBeat: -1 };
@@ -225,7 +264,10 @@ export class StateBar {
     this.meters = meters;
     this.actions.subscribeMeters([...meters.keys()]);
 
-    this.el.replaceChildren(top, bottom);
+    this.rows.replaceChildren(top, bottom);
+    const playing = !!info.position;
+    this.startBtn.classList.toggle("on", playing);
+    this.stopBtn.classList.toggle("on", playing);
   }
 
   /** エンジンからのメーターの値（DOM を作り直さず、幅だけ変える） */

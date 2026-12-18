@@ -227,6 +227,9 @@ const stateBar = new StateBar($("statebar"), {
   solo: (l) => engine.toggleSolo(l),
   isMuted: (id) => engine.isMuted(id),
   subscribeMeters: (ids) => engine.setMeterSubscriptions(ids),
+  evaluate: () => runEval("cursor"),
+  start: () => runEval("all"),
+  stop: () => engine.hush(),
 });
 
 const view = createEditor({

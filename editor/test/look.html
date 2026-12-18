@@ -1,8 +1,9 @@
 <!doctype html>
 <!-- ノブとライブコマンド欄の見た目の確認用（エンジン不要）：examples/synth.stater の knob(...) をノブにする。
-     ?focus でコマンド欄にフォーカス、?failed で失敗の表示 -->
+     ?focus でコマンド欄にフォーカス、?failed で失敗の表示、?playing でヘッダを再生中の表示に -->
 <html><head><meta charset="UTF-8" /><link rel="stylesheet" href="/src/styles.css" /></head>
 <body><div id="app">
+<div id="statebar"></div>
 <div id="editor"></div>
 <div id="cmdline">
   <label class="cmd-badge" for="cmd"><span class="cmd-dot"></span>LIVE</label>
@@ -18,7 +19,13 @@
 import { createEditor } from "/src/editor.ts";
 import { knobExtension, controlsField, setControls, setMarkers } from "/src/widgets/knob.ts";
 import src from "../../examples/synth.stater?raw";
-const view = createEditor({ parent: document.getElementById("editor"), doc: src, keys: [], onUpdate: () => {},
+import { StateBar } from "/src/statebar.ts";
+import { setSessionInfo } from "/src/blocks.ts";
+const bar = new StateBar(document.getElementById("statebar"), {
+  jump() {}, play() {}, mute() {}, solo() {}, isMuted: () => false, subscribeMeters() {},
+  evaluate: () => console.log("eval"), start: () => console.log("start"), stop: () => console.log("stop"),
+});
+const view = createEditor({ parent: document.getElementById("editor"), doc: src, keys: [], onUpdate: (u) => bar.update(u.state),
   extra: [controlsField, knobExtension({ onChange: () => {} })] });
 const controls = [], markers = [];
 const re = /knob\(([-\d.]+)(?:,\s*([-\d.]+)\.\.([-\d.]+))?(?:,\s*exp)?\)/g;
@@ -37,4 +44,7 @@ if (location.search.includes("failed")) { res.textContent = "✗ goto(nowhere)";
 else { res.textContent = "✓ fadeto(pulse, 2bars)"; }
 if (location.search.includes("focus")) document.getElementById("cmd").focus();
 requestAnimationFrame(() => { view.scrollDOM.scrollTop = view.lineBlockAt(src.indexOf("lane arp")).top - 10; window.ready = true; });
+
+view.dispatch({ effects: setSessionInfo.of({ labels: { player: "state", child: "lane" }, position: location.search.includes("playing") ? { state: "pulse", loopCount: 3, bar: 1, loopBars: 4, tempo: 118, barStartBeat: 0, beatsPerBar: 4 } : null }) });
+bar.update(view.state);
 </script></body></html>

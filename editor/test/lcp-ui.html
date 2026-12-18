@@ -81,6 +81,10 @@ const bar = new StateBar(document.getElementById("statebar"), {
   solo: (l) => engine.toggleSolo(l),
   isMuted: (id) => engine.isMuted(id),
   subscribeMeters: (ids) => engine.setMeterSubscriptions(ids),
+  // 音は出さないので、ヘッダのボタンは記録だけ
+  evaluate: () => sent.push(["button", "eval"]),
+  start: () => sent.push(["button", "start"]),
+  stop: () => sent.push(["button", "stop"]),
 });
 const frames = new Map();
 const lastData = new Map();
