@@ -183,7 +183,7 @@ fn handle_cmd(engine: &mut runtime::Engine, cmd: AudioCmd, status_bar: &StatusBa
             let _ = reply.send(engine.apply_eval(&program, ticket, &start_candidates, &control_values));
         }
         AudioCmd::SetControl { id, value } => {
-            engine.set_control(&id, value);
+            engine.set_control(&id, &value);
         }
         AudioCmd::Mute { lane, muted } => engine.set_mute(&lane, muted),
         AudioCmd::Solo(lane) => engine.set_solo(lane),

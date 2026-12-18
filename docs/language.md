@@ -307,6 +307,7 @@ pattern_expr := "seq" "(" pattern_token ("," pattern_token)* ")"
               | "euclidean" "(" int "," int ("," int)? ")"   // hits, steps, rotate
               | "choice" "(" pattern_token ("," pattern_token)* ")"
               | "prob" "(" number "," pattern_expr ")"
+              | "beat" "(" string ("," "name" ":" ident)? ")"
 
 pattern_token := pitch | midi_note | "x" | "~" | number
 ```
@@ -317,6 +318,31 @@ pattern_token := pitch | midi_note | "x" | "~" | number
 | `euclidean(hits, steps, rotate?)` | ビェルシュコフ／euclidean リズム。`hits` 個のヒットを `steps` ステップに均等分散する（`x`/`~` の 2 値パターンを生成）。 |
 | `choice(a, b, c, ...)` | 各ステップでランダムに 1 つ選択 |
 | `prob(p, pattern)` | 内側のパターンの各ヒットを確率 `p` で間引く |
+| `beat("x.x. x.xX")` | ステップを 1 文字ずつ書いたパターン。エディタではボタンの列として表示される（§5.2.1） |
+
+#### 5.2.1 `beat`：ボタンで編集するステップ列
+
+```stater
+lane hat {
+    pattern: beat("x.x. x.xX x.x. xxxX")
+    rate: 1/16
+    voice { osc.noise() |> eg.perc(decay: 0.04) |> out }
+}
+```
+
+| 文字 | 意味 |
+|---|---|
+| `x` | 打つ（強さ 0.7） |
+| `X` | アクセント（強さ 1.0） |
+| `.` `~` | 休み（エディタが書き戻すときは `.`） |
+| 空白、`|` | 区切り（見やすくするため。ステップには数えない） |
+
+- ステップ数は、区切りを除いた文字数。長さと `loop_bars` の関係は、ほかのパターンと同じ。
+- **強さは自動で掛かる**：`voice` が `vel` を使っていなければ、ボイスの出力（`send` を含む）に強さを掛ける。`vel` を使っていれば、掛けずに `vel` で渡す（使い方は `voice` に任せる）。
+- エディタ（lceditor）では TR-606 のようなボタンの列になる。クリックでオン／オフ、Shift+クリックでアクセント、ドラッグでまとめて塗る。押すとテキストの 1 文字が書き換わる。
+- **ボタンの操作は、評価しなくても次のステップから鳴り方が変わる**。テキストで同じ長さのまま書き換えて評価した場合も、構造の変更にはならず、すぐ反映する。ステップ数を変えたときは構造の変更（ループの終わりで反映。§7.2）。
+- ID は `<ステート>.<レーン>.pattern`。`name:` を付けると `<ステート>.<名前>`。`prob(0.8, beat("..."))` のように組み合わせてもよい。
+- `seq` との違い：`seq` は音程や数値も並べられるが、ボタンにはならない。オン／オフだけのリズムは `beat` で書く。
 
 ### 5.3 サンプル再生
 

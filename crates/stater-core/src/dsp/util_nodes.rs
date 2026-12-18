@@ -41,6 +41,43 @@ impl ControlCell {
     }
 }
 
+/// `beat(...)` のステップ列。エディタのボタン操作で書き換わり、トリガーレーンがステップごとに読む。
+/// 長さは固定（長さの変更は構造の変更なので、新しいセルを作る）。
+#[derive(Debug)]
+pub struct BeatCell(Box<[std::sync::atomic::AtomicU8]>);
+
+impl BeatCell {
+    pub fn new(steps: &[u8]) -> Self {
+        BeatCell(steps.iter().map(|s| std::sync::atomic::AtomicU8::new(*s)).collect())
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn get(&self, i: usize) -> u8 {
+        self.0[i % self.0.len()].load(std::sync::atomic::Ordering::Relaxed)
+    }
+    /// 長さが違えば何もしない（false）
+    pub fn set(&self, steps: &[u8]) -> bool {
+        if steps.len() != self.0.len() {
+            return false;
+        }
+        for (c, s) in self.0.iter().zip(steps) {
+            c.store(*s, std::sync::atomic::Ordering::Relaxed);
+        }
+        true
+    }
+}
+
+/// コントロールの値（ノブは数値、beat はステップ列）
+#[derive(Debug, Clone, PartialEq)]
+pub enum ControlValue {
+    Num(f64),
+    Steps(Vec<u8>),
+}
+
 /// ノブの値を出力するパラメータ源。値の急な変化でノイズが出ないよう、約 30ms でならす
 /// （language.md §7.2 の「連続パラメータの変更は自動ランプで補間」）。
 pub struct KnobNode {

@@ -127,6 +127,14 @@ note("c3 e3 g3").s("sawtooth")
 - まだ評価していないノブは半透明にし、`control/set` を送らない（テキストの書き換えだけ）。
 - 実装：`editor/src/widgets/knob.ts`（ウィジェット）、`knob-math.ts`（値と回転位置の変換、書式）。
 
+### 4.7 ステップのボタン（kind `beat`）
+
+- Stater の `beat("x.x. x.xX")` を、TR-606 のようなボタンの列で表示する。区切り（空白・`|`）の位置で隙間を空け、4 ステップごとの頭を少し明るくする。
+- クリックでオン／オフ、Shift+クリックでアクセント、ドラッグで最初のボタンと同じ状態にまとめて塗る。1 回の操作は Undo 1 件。
+- 押すとテキストの 1 文字を書き換え（区切りは保つ）、評価済みなら `control/set` で区切りなしの文字列を送る。
+- 実装：`editor/src/widgets/beat.ts`、`beat-math.ts`。
+- 未実装：再生中のステップの表示（L3 の時計が必要）。
+
 ### 4.5 メーター
 
 - StrudelAdapter：WebAudio の AnalyserNode で RMS とピークを計算する。`master` は出力全体を表す。パターン単位のメーター（Strudel の `.analyze(id)` を使う方式）は実装時に API を確認したうえで対応する

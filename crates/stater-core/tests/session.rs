@@ -151,3 +151,30 @@ fn sample_paths_are_reported_with_positions() {
     assert_eq!(s[0].path, "samples/claps/clap01.wav");
     assert_eq!(&src[s[0].start..s[0].end], "\"samples/claps/clap01.wav\"");
 }
+
+#[test]
+fn beat_is_reported_as_a_control() {
+    let src = "state s {\n lane hat {\n  pattern: beat(\"x.x. x.xX\")\n  rate: 1/16\n  voice { osc.noise() |> out }\n }\n lane kick {\n  pattern: prob(0.9, beat(\"x~~~|x...\", name: k))\n  rate: 1/16\n  voice { osc.sine(freq: 50) |> out }\n }\n}\n";
+    let a = analyze(src);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    let c = &a.block("s").unwrap().controls;
+    assert_eq!(c.len(), 2);
+    assert_eq!(c[0].id, "s.hat.pattern");
+    let b = c[0].beat.as_ref().unwrap();
+    assert_eq!((b.steps.as_str(), b.groups.clone()), ("x.x.x.xX", vec![4, 4]));
+    assert_eq!(&src[c[0].start..c[0].end], "beat(\"x.x. x.xX\")");
+    assert_eq!(&src[c[0].value_start..c[0].value_end], "x.x. x.xX");
+    assert_eq!(c[1].id, "s.k");
+    assert_eq!(c[1].beat.as_ref().unwrap().steps, "x...x...");
+}
+
+#[test]
+fn beat_errors() {
+    let err = |p: &str| {
+        let src = format!("state s {{\n lane l {{\n  pattern: {}\n  rate: 1/16\n  voice {{ osc.noise() |> out }}\n }}\n}}\n", p);
+        analyze(&src).diagnostics.first().map(|d| d.message.clone()).unwrap_or_default()
+    };
+    assert!(err("beat(\"x.o.\")").contains("invalid beat step"));
+    assert!(err("beat(\"  \")").contains("at least one step"));
+    assert!(err("beat(x)").contains("string"));
+}

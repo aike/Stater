@@ -8,7 +8,7 @@ use crate::dsp::fx::{Bitcrush, Chorus, Delay, Distortion, Reverb};
 use crate::dsp::lfo::{Lfo, LfoKind};
 use crate::dsp::osc::{Osc, OscKind};
 use crate::dsp::sample::{SampleData, SampleMode, SamplePlayer};
-use crate::dsp::util_nodes::{ControlCell, Gain, KnobNode, Pan};
+use crate::dsp::util_nodes::{BeatCell, ControlCell, Gain, KnobNode, Pan};
 use crate::dsp::{Chain, ChainStep, MathNode, MathOp, Node, ParamSource};
 use crate::lang::lexer::TimeUnit;
 
@@ -18,6 +18,13 @@ pub enum EnvVal {
     Pitch(Pitch),
     /// ノブの値（`knob_key(id)` の名前で環境に入れる）
     Control(Arc<ControlCell>),
+    /// beat のステップ列（`beat_key(id)` の名前で環境に入れる）
+    Beat(Arc<BeatCell>),
+}
+
+/// beat のセルを環境に入れるときの名前
+pub fn beat_key(id: &str) -> String {
+    format!("#beat:{}", id)
 }
 
 /// ノブのセルを環境に入れるときの名前（識別子と衝突しない）
@@ -105,7 +112,7 @@ fn try_const_pitch(expr: &Expr, env: &Env) -> Option<Pitch> {
         Expr::Pitch(p) => Some(*p),
         Expr::Ident(name) => match env.get(name)? {
             EnvVal::Pitch(p) => Some(*p),
-            EnvVal::Num(_) | EnvVal::Control(_) => None,
+            EnvVal::Num(_) | EnvVal::Control(_) | EnvVal::Beat(_) => None,
         },
         _ => None,
     }
@@ -124,6 +131,7 @@ pub fn try_const(expr: &Expr, env: &Env, tempo: f64) -> Option<f64> {
             EnvVal::Num(v) => Some(*v),
             EnvVal::Pitch(p) => Some(p.hz()),
             EnvVal::Control(c) => Some(c.get() as f64),
+            EnvVal::Beat(_) => None,
         },
         // 定数しか受け付けない位置では、その時点のノブの値を使う
         // （トリガーレーンのボイスは発音のたびに作られるので、次の音から新しい値になる）

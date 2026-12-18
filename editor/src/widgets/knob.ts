@@ -1,6 +1,7 @@
 import { EditorState, StateEffect, StateField, Transaction, type Extension, type Range } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { type KnobRange, formatValue, fromNorm, toNorm } from "./knob-math";
+import { BeatWidget } from "./beat";
 
 /**
  * ノブ（protocol.md §8）。エディタは言語を解析しない。どこにノブがあるか・範囲・書き戻す桁数は、
@@ -13,8 +14,10 @@ import { type KnobRange, formatValue, fromNorm, toNorm } from "./knob-math";
 /** エンジンが報告したノブ。位置は現在の文書の UTF-16 */
 export interface ControlView extends KnobRange {
   id: string;
+  /** knob はノブ、beat はステップのボタン列（protocol.md §8.1） */
+  kind: "knob" | "beat";
   label: string;
-  /** knob(...) 全体 */
+  /** knob(...) / beat(...) 全体 */
   from: number;
   to: number;
   /** 値のリテラル */
@@ -25,7 +28,8 @@ export interface ControlView extends KnobRange {
 /** 評価した時点の ID と値（ダブルクリックで戻す先） */
 export interface ControlMarker {
   id: string;
-  value: number;
+  /** knob は数値、beat は区切りなしのステップ列 */
+  value: number | string;
   from: number;
   to: number;
 }
@@ -34,7 +38,7 @@ export type Gesture = "begin" | "change" | "end";
 
 export interface KnobCallbacks {
   /** ノブが操作された（評価済みのノブだけ）。エンジンへ control/set を送る */
-  onChange(id: string, value: number, gesture: Gesture): void;
+  onChange(id: string, value: number | string, gesture: Gesture): void;
 }
 
 interface ControlsValue {
@@ -82,7 +86,7 @@ export const controlsField = StateField.define<ControlsValue>({
 
 const knobCallbacks = StateField.define<KnobCallbacks | null>({ create: () => null, update: (v) => v });
 
-function markerFor(state: EditorState, c: ControlView): ControlMarker | null {
+export function markerFor(state: EditorState, c: ControlView): ControlMarker | null {
   return state.field(controlsField).markers.find((m) => m.from < c.to && c.from < m.to) ?? null;
 }
 
@@ -197,7 +201,7 @@ class KnobWidget extends WidgetType {
 // ---- 操作 ----
 
 /** ウィジェット DOM の位置から、対応するノブを探す（ドラッグ中に再描画されても追従する） */
-function controlAt(view: EditorView, dom: HTMLElement): ControlView | null {
+export function controlAt(view: EditorView, dom: HTMLElement): ControlView | null {
   let pos: number;
   try {
     pos = view.posAtDOM(dom);
@@ -219,7 +223,7 @@ function setKnobValue(view: EditorView, c: ControlView, value: number, addToHist
   notify(view, c, Number(text), gesture);
 }
 
-function notify(view: EditorView, c: ControlView, value: number, gesture: Gesture) {
+export function notify(view: EditorView, c: ControlView, value: number | string, gesture: Gesture) {
   const marker = markerFor(view.state, c);
   if (marker) view.state.field(knobCallbacks)?.onChange(marker.id, value, gesture);
 }
@@ -300,7 +304,7 @@ function attachKnobHandlers(dom: HTMLElement, view: EditorView) {
     if (!c) return;
     e.preventDefault();
     const m = markerFor(view.state, c);
-    if (m) setKnobValue(view, c, m.value, true, "change");
+    if (m && typeof m.value === "number") setKnobValue(view, c, m.value, true, "change");
   });
 }
 
@@ -315,7 +319,11 @@ function buildDecorations(state: EditorState): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   for (const c of state.field(controlsField).controls) {
     if (c.to <= c.from || touchesSelection(state, c.from, c.to)) continue;
-    const widget = new KnobWidget(c, valueOf(state, c), markerFor(state, c) !== null);
+    const evaluated = markerFor(state, c) !== null;
+    const widget =
+      c.kind === "beat"
+        ? new BeatWidget(c, state.sliceDoc(c.vfrom, c.vto), evaluated)
+        : new KnobWidget(c, valueOf(state, c), evaluated);
     ranges.push(Decoration.replace({ widget }).range(c.from, c.to));
   }
   return Decoration.set(ranges, true);

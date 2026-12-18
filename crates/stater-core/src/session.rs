@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::dsp::util_nodes::ControlValue;
 use crate::lang::ast::*;
 use crate::lang::outline::{outline, ItemKind};
 use crate::lang::parser::parse_source_spanned;
@@ -97,6 +98,24 @@ pub struct ControlInfo {
     /// 書き戻すときの小数桁数
     pub precision: u32,
     pub label: String,
+    /// beat のとき（このときノブの欄は使わない）
+    pub beat: Option<BeatInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BeatInfo {
+    /// 区切りなしのステップ列（`x` `X` `.`）
+    pub steps: String,
+    pub groups: Vec<usize>,
+}
+
+impl ControlInfo {
+    pub fn value(&self) -> ControlValue {
+        match &self.beat {
+            Some(b) => ControlValue::Steps(parse_beat_steps(&b.steps).map(|r| r.0).unwrap_or_default()),
+            None => ControlValue::Num(self.value),
+        }
+    }
 }
 
 impl Block {
@@ -264,7 +283,10 @@ impl KnobCtx<'_> {
                     lanes.push(LaneInfo { id: prefix.clone(), name: lane.name.clone(), start: lane.span.start, end: lane.span.end });
                     match &mut lane.kind {
                         LaneKind::Continuous(p) => self.pipeline(p, &prefix),
-                        LaneKind::Triggered { voice, .. } => self.pipeline(voice, &prefix),
+                        LaneKind::Triggered { pattern, voice, .. } => {
+                            self.pattern(pattern, &prefix, &lane.name);
+                            self.pipeline(voice, &prefix);
+                        }
                     }
                 }
                 for oc in &mut st.on_clauses {
@@ -281,6 +303,48 @@ impl KnobCtx<'_> {
             }
             ItemDecl::Let(l) => self.forbid(&mut l.value, "knob() cannot be used in let; write it where the value is used"),
             ItemDecl::Tempo(_) | ItemDecl::Entry(_) => {}
+        }
+    }
+
+    fn unique_id(&self, base: String) -> String {
+        let mut id = base.clone();
+        let mut n = 2;
+        while self.controls.iter().any(|c| c.id == id) {
+            id = format!("{}~{}", base, n);
+            n += 1;
+        }
+        id
+    }
+
+    fn pattern(&mut self, p: &mut PatternExpr, prefix: &str, lane: &str) {
+        match p {
+            PatternExpr::Beat(b) => {
+                let id = self.unique_id(match &b.name {
+                    Some(n) => format!("{}.{}", self.block_id, n),
+                    None => format!("{}.pattern", prefix),
+                });
+                b.id = id.clone();
+                b.span = b.span.shifted(self.offset);
+                b.value_span = b.value_span.shifted(self.offset);
+                self.controls.push(ControlInfo {
+                    id,
+                    block_id: self.block_id.to_string(),
+                    start: b.span.start,
+                    end: b.span.end,
+                    value_start: b.value_span.start,
+                    value_end: b.value_span.end,
+                    value: 0.0,
+                    min: 0.0,
+                    max: 1.0,
+                    curve: KnobCurve::Lin,
+                    step: None,
+                    precision: 0,
+                    label: b.name.clone().unwrap_or_else(|| lane.to_string()),
+                    beat: Some(BeatInfo { steps: format_beat_steps(&b.steps), groups: b.groups.clone() }),
+                });
+            }
+            PatternExpr::Prob(_, inner) => self.pattern(inner, prefix, lane),
+            _ => {}
         }
     }
 
@@ -316,12 +380,7 @@ impl KnobCtx<'_> {
                     Some(n) => format!("{}.{}", self.block_id, n),
                     None => path.to_string(),
                 };
-                let mut id = base.clone();
-                let mut n = 2;
-                while self.controls.iter().any(|c| c.id == id) {
-                    id = format!("{}~{}", base, n);
-                    n += 1;
-                }
+                let id = self.unique_id(base);
                 k.id = id.clone();
                 k.span = k.span.shifted(self.offset);
                 k.value_span = k.value_span.shifted(self.offset);
@@ -339,6 +398,7 @@ impl KnobCtx<'_> {
                     step: k.step,
                     precision: precision(k.min, k.max, k.step),
                     label: k.name.clone().unwrap_or_else(|| label.to_string()),
+                    beat: None,
                 });
             }
             Expr::Node(n) => self.node(n, path),
@@ -424,7 +484,7 @@ pub struct Prepared {
     pub start_candidates: Vec<String>,
     pub targets: Vec<String>,
     /// 対象ブロックのノブの値（テキストが正なので、評価したらこの値にそろえる）
-    pub control_values: Vec<(String, f64)>,
+    pub control_values: Vec<(String, ControlValue)>,
 }
 
 /// 評価済みの定義を覚えておく。
@@ -520,7 +580,7 @@ impl Session {
             .blocks
             .iter()
             .filter(|b| target_set.contains(b.id.as_str()))
-            .flat_map(|b| b.controls.iter().map(|c| (c.id.clone(), c.value)))
+            .flat_map(|b| b.controls.iter().map(|c| (c.id.clone(), c.value())))
             .collect();
 
         Ok(Prepared { program, commits, start_candidates, targets: targets.to_vec(), control_values })

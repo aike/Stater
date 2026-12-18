@@ -55,6 +55,8 @@ pub enum ControlKind {
     Toggle,
     Button,
     Xy,
+    /// 拡張：オン／オフのボタンが並ぶステップ列（値は `x` `X` `.` の文字列）
+    Beat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +75,8 @@ pub struct Control {
     pub kind: ControlKind,
     pub range: Range,
     pub value_range: Range,
-    pub value: f64,
+    /// knob なら数値、beat なら文字列
+    pub value: Value,
     pub min: f64,
     pub max: f64,
     pub curve: Curve,
@@ -83,6 +86,9 @@ pub struct Control {
     pub unit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// beat：区切りごとのステップ数（表示用）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

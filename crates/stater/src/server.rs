@@ -4,6 +4,8 @@
 //! エンジン本体はオーディオスレッドにあるので、`AudioCmd` で操作し、
 //! `EngineEvent` を受け取って `eval/applied` と `block/state` を通知する。
 
+use stater_core::dsp::util_nodes::ControlValue;
+use stater_core::lang::ast::parse_beat_steps;
 use std::collections::{HashMap, HashSet};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -29,14 +31,14 @@ pub enum AudioCmd {
         program: stater_core::lang::ast::Program,
         ticket: u64,
         start_candidates: Vec<String>,
-        control_values: Vec<(String, f64)>,
+        control_values: Vec<(String, ControlValue)>,
         base_dir: Option<PathBuf>,
         reply: Sender<Result<EvalOutcome, String>>,
     },
     Exec { call: TransitionCall, reply: Sender<Result<String, String>> },
     Hush(f64),
     Panic,
-    SetControl { id: String, value: f64 },
+    SetControl { id: String, value: ControlValue },
     Mute { lane: String, muted: bool },
     Solo(Option<String>),
     Query { reply: Sender<Snapshot> },
@@ -297,8 +299,13 @@ impl Server {
             ClientMessage::Ping { id, .. } => vec![lcp::ok(id, json!({ "engineTime": self.started.elapsed().as_secs_f64() }))],
             // 通知なので応答しない
             ClientMessage::ControlSet { id, value, .. } => {
-                if let Some(v) = value.as_f64() {
-                    let _ = self.cmd_tx.send(AudioCmd::SetControl { id, value: v });
+                let value = match &value {
+                    Value::Number(n) => n.as_f64().map(ControlValue::Num),
+                    Value::String(s) => parse_beat_steps(s).ok().map(|(steps, _)| ControlValue::Steps(steps)),
+                    _ => None,
+                };
+                if let Some(value) = value {
+                    let _ = self.cmd_tx.send(AudioCmd::SetControl { id, value });
                 }
                 vec![]
             }
@@ -556,10 +563,14 @@ impl Server {
             .map(|c| lcp::Control {
                 id: c.id.clone(),
                 block_id: c.block_id.clone(),
-                kind: lcp::ControlKind::Knob,
+                kind: if c.beat.is_some() { lcp::ControlKind::Beat } else { lcp::ControlKind::Knob },
                 range: Range { from: c.start, to: c.end },
                 value_range: Range { from: c.value_start, to: c.value_end },
-                value: c.value,
+                value: match &c.beat {
+                    Some(b) => json!(b.steps),
+                    None => json!(c.value),
+                },
+                groups: c.beat.as_ref().map(|b| b.groups.clone()),
                 min: c.min,
                 max: c.max,
                 curve: match c.curve {

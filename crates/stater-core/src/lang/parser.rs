@@ -285,6 +285,9 @@ impl Parser {
     }
 
     fn parse_pattern_expr(&mut self) -> PResult<PatternExpr> {
+        if matches!(self.peek(), Token::Ident(n) if n == "beat") {
+            return self.parse_beat();
+        }
         let name = self.expect_ident()?;
         self.expect(Token::LParen)?;
         let result = match name.as_str() {
@@ -312,6 +315,41 @@ impl Parser {
         };
         self.expect(Token::RParen)?;
         Ok(result)
+    }
+
+    fn parse_beat(&mut self) -> PResult<PatternExpr> {
+        let start = self.toks[self.pos].start;
+        self.advance(); // beat
+        self.expect(Token::LParen)?;
+        let (text, lit) = match self.peek().clone() {
+            Token::Str(s) => {
+                let t = &self.toks[self.pos];
+                let lit = Span { start: t.start, end: t.end };
+                (s, lit)
+            }
+            _ => return Err(self.err("beat() needs a string of steps, e.g. beat(\"x.x. x.xX\")")),
+        };
+        let (steps, groups) = parse_beat_steps(&text).map_err(|m| self.err(m))?;
+        self.advance();
+        let mut name = None;
+        while matches!(self.peek(), Token::Comma) {
+            self.advance();
+            if matches!(self.peek(), Token::RParen) {
+                break;
+            }
+            match (self.peek().clone(), self.peek_at(1).clone()) {
+                (Token::Ident(key), Token::Colon) if key == "name" => {
+                    self.advance();
+                    self.advance();
+                    name = Some(self.expect_ident()?);
+                }
+                _ => return Err(self.err("unknown beat argument (expected name: id)")),
+            }
+        }
+        self.expect(Token::RParen)?;
+        // 文字列の中身（引用符の内側）
+        let value_span = Span { start: lit.start + 1, end: lit.end.saturating_sub(1).max(lit.start + 1) };
+        Ok(PatternExpr::Beat(Box::new(BeatExpr { id: String::new(), steps, groups, name, span: self.span_from(start), value_span })))
     }
 
     fn parse_pattern_token_list(&mut self) -> PResult<Vec<PatternToken>> {

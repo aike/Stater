@@ -73,6 +73,7 @@ fn command_and_hush() {
     assert!(matches!(ev.last(), Some(EngineEvent::ActiveChanged { state: None, .. })), "{ev:?}");
 }
 
+use stater_core::dsp::util_nodes::ControlValue;
 use stater_core::session::{analyze, Session};
 
 /// 1 拍あたりのピーク振幅を測る
@@ -103,11 +104,11 @@ fn knob_changes_sound_without_eval() {
     eval_all(&mut e, &mut s, KNOB_SRC, 1);
     let loud = peak(&mut e, 0.2);
     assert!((loud - 0.5).abs() < 0.05, "peak {loud}");
-    assert!(e.set_control("a.p.gain.0", 0.1));
+    assert!(e.set_control("a.p.gain.0", &ControlValue::Num(0.1)));
     let _ = peak(&mut e, 0.1); // ならし
     let quiet = peak(&mut e, 0.2);
     assert!((quiet - 0.1).abs() < 0.02, "peak {quiet}");
-    assert!(!e.set_control("nope", 1.0));
+    assert!(!e.set_control("nope", &ControlValue::Num(1.0)));
 }
 
 #[test]
@@ -143,4 +144,47 @@ fn mute_and_solo_lanes() {
     e.set_solo(None);
     let _ = peak(&mut e, 0.05);
     assert!(peak(&mut e, 0.2) > 0.6);
+}
+
+const BEAT_SRC: &str = "tempo: 120\nstate a {\n loop_bars: 1\n lane h {\n  pattern: beat(\"X...\")\n  rate: 1/4\n  voice { osc.sine(freq: 220) |> eg.perc(decay: 0.1) |> out }\n }\n}\n";
+
+/// 4 分音符（0.5 秒）ごとのピーク
+fn step_peaks(e: &mut Engine, n: usize) -> Vec<f32> {
+    (0..n).map(|_| peak(e, 0.5)).collect()
+}
+
+#[test]
+fn beat_buttons_change_steps_without_eval() {
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, BEAT_SRC, 1);
+    let p = step_peaks(&mut e, 4);
+    assert!(p[0] > 0.5 && p[1] < 0.05 && p[2] < 0.05 && p[3] < 0.05, "{p:?}");
+    // ボタン操作：2 拍目を x、4 拍目を X に（評価しない）
+    assert!(e.set_control("a.h.pattern", &ControlValue::Steps(vec![2, 1, 0, 2])));
+    let p = step_peaks(&mut e, 4);
+    assert!(p[1] > 0.3 && p[2] < 0.05, "{p:?}");
+    // x は X の 0.7 倍（ボイスが vel を使っていないので自動で掛かる）
+    assert!((p[1] / p[0] - 0.7).abs() < 0.05, "{p:?}");
+    // 長さの違うステップ列は受け付けない
+    assert!(!e.set_control("a.h.pattern", &ControlValue::Steps(vec![1, 1])));
+}
+
+#[test]
+fn beat_text_edit_same_length_is_immediate_length_change_waits_for_loop() {
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, BEAT_SRC, 1);
+    let _ = peak(&mut e, 0.25);
+    let a = analyze(&BEAT_SRC.replace("X...", "XXXX"));
+    let p = s.prepare(&a, &["a".into()]).unwrap();
+    assert!(e.apply_eval(&p.program, 2, &p.start_candidates, &p.control_values).unwrap().applied_now);
+    s.commit(p.commits);
+    let _ = peak(&mut e, 0.25);
+    let peaks = step_peaks(&mut e, 2);
+    assert!(peaks.iter().all(|v| *v > 0.5), "{peaks:?}");
+    // 長さを変えると構造の変更（ループの終わりで反映）
+    let a = analyze(&BEAT_SRC.replace("X...", "X.......").replace("rate: 1/4", "rate: 1/8"));
+    let p = s.prepare(&a, &["a".into()]).unwrap();
+    assert!(!e.apply_eval(&p.program, 3, &p.start_candidates, &p.control_values).unwrap().applied_now);
 }

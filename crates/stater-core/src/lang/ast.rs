@@ -52,6 +52,76 @@ impl std::fmt::Debug for KnobExpr {
     }
 }
 
+/// `beat("x.x. x.xX", name: id)`：ボタンで編集できるステップ列（protocol.md §8 の beat コントロール）
+#[derive(Clone)]
+pub struct BeatExpr {
+    /// コントロール ID。解析後に `session` が決める（既定は `<ステート>.<レーン>.pattern`）
+    pub id: String,
+    /// 各ステップ：0 = 休み、1 = 打つ、2 = アクセント
+    pub steps: Vec<u8>,
+    /// 区切り（空白・`|`）で分けたグループの長さ。表示用
+    pub groups: Vec<usize>,
+    pub name: Option<String>,
+    /// `beat(...)` 全体
+    pub span: Span,
+    /// 文字列の中身（引用符を除く。ボタン操作で書き換える部分）
+    pub value_span: Span,
+}
+
+/// ステップの中身と位置は Debug に出さない。長さが同じなら、中身の変更は構造の変更ではない
+impl std::fmt::Debug for BeatExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "beat({:?}, {} steps)", self.id, self.steps.len())
+    }
+}
+
+pub const BEAT_REST: u8 = 0;
+pub const BEAT_HIT: u8 = 1;
+pub const BEAT_ACCENT: u8 = 2;
+
+/// `beat` の文字列を読む。`x` 打つ、`X` アクセント、`.` と `~` 休み、空白と `|` は区切り
+pub fn parse_beat_steps(text: &str) -> Result<(Vec<u8>, Vec<usize>), String> {
+    let mut steps = Vec::new();
+    let mut groups = Vec::new();
+    let mut run = 0;
+    for c in text.chars() {
+        let v = match c {
+            'x' => BEAT_HIT,
+            'X' => BEAT_ACCENT,
+            '.' | '~' => BEAT_REST,
+            ' ' | '|' | '\t' => {
+                if run > 0 {
+                    groups.push(run);
+                    run = 0;
+                }
+                continue;
+            }
+            other => return Err(format!("invalid beat step '{}' (use x, X, . or ~; spaces and | separate groups)", other)),
+        };
+        steps.push(v);
+        run += 1;
+    }
+    if run > 0 {
+        groups.push(run);
+    }
+    if steps.is_empty() {
+        return Err("beat needs at least one step".into());
+    }
+    Ok((steps, groups))
+}
+
+/// ステップ列を文字列にする（区切りなし。休みは `.`）
+pub fn format_beat_steps(steps: &[u8]) -> String {
+    steps
+        .iter()
+        .map(|s| match *s {
+            BEAT_HIT => 'x',
+            BEAT_ACCENT => 'X',
+            _ => '.',
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct Program {
     pub tempo: f64,
@@ -131,6 +201,7 @@ pub enum PatternExpr {
     Euclidean { hits: u32, steps: u32, rotate: u32 },
     Choice(Vec<PatternToken>),
     Prob(f64, Box<PatternExpr>),
+    Beat(Box<BeatExpr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

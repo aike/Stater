@@ -57,7 +57,7 @@ export class LcpEngine {
   /** 最後に送った解析要求の版。これより古い応答は捨てる */
   private latestAnalyze = 0;
   /** 送信待ちのノブの値（間引き用） */
-  private pendingControls = new Map<string, { value: number; gesture: Gesture }>();
+  private pendingControls = new Map<string, { value: number | string; gesture: Gesture }>();
   private controlTimer: number | undefined;
   private lastControlSend = 0;
   private solo: string | null = null;
@@ -151,6 +151,7 @@ export class LcpEngine {
       if (!r || !vr) continue;
       out.push({
         id: c.id,
+        kind: c.kind === "beat" ? "beat" : "knob",
         label: c.label ?? c.id,
         min: c.min,
         max: c.max,
@@ -276,7 +277,7 @@ export class LcpEngine {
       // 評価した版のコントロールの ID を、範囲の目印として持つ（§8.3）
       const markers: ControlMarker[] = this.convertControls(res.controls ?? [], version).map((c) => ({
         id: c.id,
-        value: Number(view.state.sliceDoc(c.vfrom, c.vto)),
+        value: c.kind === "beat" ? view.state.sliceDoc(c.vfrom, c.vto) : Number(view.state.sliceDoc(c.vfrom, c.vto)),
         from: c.from,
         to: c.to,
       }));
@@ -331,7 +332,7 @@ export class LcpEngine {
   }
 
   /** ノブの値を送る（§8.2）。60Hz に間引き、ドラッグの開始と終了はすぐ送る */
-  setControl(id: string, value: number, gesture: Gesture) {
+  setControl(id: string, value: number | string, gesture: Gesture) {
     if (!this.client.connected || !this.caps.controls) return;
     const prev = this.pendingControls.get(id);
     // 間引いても begin / end は失わない

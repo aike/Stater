@@ -49,7 +49,7 @@ Nothing plays at first. `⌘↵` evaluates the block under the cursor (a `state`
 | `⌘M` / `⌘⇧M` | mute / solo the lane at the cursor (20 ms fade) |
 | `⌘.` / `⌘⇧.` | hush / panic (also cuts reverb tails) |
 
-Knobs: write `knob(value, min..max, exp)` wherever a number goes (e.g. `cutoff: knob(800, 100..5000, exp)`). Evaluate once, then turning the knob changes the sound immediately and writes the value back into the text. See `docs/language.md` §6.1 and `examples/knobs.stater`.
+Knobs: write `knob(value, min..max, exp)` wherever a number goes (e.g. `cutoff: knob(800, 100..5000, exp)`). Evaluate once, then turning the knob changes the sound immediately and writes the value back into the text. For rhythms, `pattern: beat("x.x. x.xX")` shows a TR-606-style row of step buttons (click: on/off, Shift+click: accent). See `docs/language.md` §6.1 and `examples/knobs.stater`.
 
 Syntax errors are underlined while you type. The bar on the left shows each block's state (green: applied,
 blinking yellow: waiting for the loop end, red: error, grey: muted lane, striped: edited since it was evaluated).

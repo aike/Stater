@@ -12,7 +12,7 @@ import { setupCommandLine } from "./commandline";
 const ENGINE_URL = "ws://127.0.0.1:7770/lcp";
 
 const DEFAULT_DOC = `// lceditor — ⌘↵ カーソルのブロックを評価 · ⌘⇧↵ 全体 · ⌘L コマンド · ⌘. 停止
-// ノブ: knob(値, 最小..最大, exp) · ⌘M レーンをミュート · ⌘⇧M ソロ
+// ノブ: knob(値, 最小..最大, exp) · ボタン: beat("x.x. x.xX") · ⌘M ミュート · ⌘⇧M ソロ
 tempo: 120
 
 state main {
@@ -23,6 +23,14 @@ state main {
             |> filter.lowpass(cutoff: knob(800, 100..5000, exp))
             |> gain(knob(0.25))
             |> out
+    }
+
+    lane hat {
+        pattern: beat("x.x. x.xX x.x. xxxX")
+        rate: 1/16
+        voice {
+            osc.noise() |> filter.highpass(cutoff: 7000) |> eg.perc(decay: 0.04) |> gain(knob(0.3)) |> out
+        }
     }
 }
 `;

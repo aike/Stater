@@ -8,7 +8,7 @@ use rand::{Rng, SeedableRng};
 use crate::lang::ast::*;
 use crate::dsp::graph::{self, Env, EnvVal};
 use crate::dsp::sample::SampleData;
-use crate::dsp::util_nodes::ControlCell;
+use crate::dsp::util_nodes::{BeatCell, ControlCell, ControlValue};
 use crate::dsp::{Chain, NodeCtx, Stereo};
 use crate::pattern::CompiledPattern;
 use crate::transport::Transport;
@@ -30,7 +30,40 @@ pub struct TriggeredLaneState {
     pub next_step_at: f64,
     pub step_index: usize,
     pub voice_pipeline: Pipeline,
-    pub voices: Vec<Chain>,
+    /// 鳴っているボイスと、その出力に掛ける強さ
+    pub voices: Vec<(Chain, f32)>,
+    /// beat のレーンで、ボイスが `vel` を使っていなければ、ステップの強さ（`x` 0.7 / `X` 1.0）を自動で掛ける
+    pub auto_vel: bool,
+}
+
+/// パイプライン（と、そこから呼ぶ fn の本体）が `vel` を参照しているか
+fn uses_vel(p: &Pipeline, fns: &HashMap<String, FnDecl>, depth: usize) -> bool {
+    fn expr(e: &Expr, fns: &HashMap<String, FnDecl>, depth: usize) -> bool {
+        match e {
+            Expr::Ident(n) => n == "vel",
+            Expr::Node(n) => node(n, fns, depth),
+            Expr::BinOp(l, _, r) => expr(l, fns, depth) || expr(r, fns, depth),
+            Expr::Neg(x) | Expr::UnaryNot(x) | Expr::Member(x, _) => expr(x, fns, depth),
+            Expr::List(xs) => xs.iter().any(|x| expr(x, fns, depth)),
+            _ => false,
+        }
+    }
+    fn node(n: &NodeExpr, fns: &HashMap<String, FnDecl>, depth: usize) -> bool {
+        let in_args = n.args.iter().any(|a| match a {
+            Arg::Named(_, e) | Arg::Positional(e) => expr(e, fns, depth),
+        });
+        let in_fn = n.namespace.is_none() && depth < 8 && fns.get(&n.name).is_some_and(|f| uses_vel(&f.body, fns, depth + 1));
+        in_args || in_fn
+    }
+    p.0.iter().any(|n| node(n, fns, depth))
+}
+
+fn is_beat(p: &PatternExpr) -> bool {
+    match p {
+        PatternExpr::Beat(_) => true,
+        PatternExpr::Prob(_, inner) => is_beat(inner),
+        _ => false,
+    }
 }
 
 pub enum LaneRuntime {
@@ -143,16 +176,19 @@ pub struct Engine {
 
     /// ノブの値（ID ごと）。環境に `graph::knob_key(id)` の名前で入れて、グラフから読む
     controls: HashMap<String, Arc<ControlCell>>,
+    /// beat のステップ列（ID ごと）。環境に `graph::beat_key(id)` の名前で入れ、トリガーレーンが読む
+    beats: HashMap<String, Arc<BeatCell>>,
     /// ミュート中のレーン（`ステート.レーン`）とソロ中のレーン
     muted: HashSet<String>,
     solo: Option<String>,
 }
 
-/// プログラム中のノブ（ID と、テキストに書かれた値）
-fn collect_knobs(program: &Program) -> Vec<(String, f64)> {
-    fn expr(e: &Expr, out: &mut Vec<(String, f64)>) {
+/// プログラム中のコントロール（ノブと beat）の ID と、テキストに書かれた値
+fn collect_controls(program: &Program) -> Vec<(String, ControlValue)> {
+    type Out = Vec<(String, ControlValue)>;
+    fn expr(e: &Expr, out: &mut Out) {
         match e {
-            Expr::Knob(k) => out.push((k.id.clone(), k.value)),
+            Expr::Knob(k) => out.push((k.id.clone(), ControlValue::Num(k.value))),
             Expr::Node(n) => node(n, out),
             Expr::BinOp(l, _, r) => {
                 expr(l, out);
@@ -163,15 +199,22 @@ fn collect_knobs(program: &Program) -> Vec<(String, f64)> {
             _ => {}
         }
     }
-    fn node(n: &NodeExpr, out: &mut Vec<(String, f64)>) {
+    fn node(n: &NodeExpr, out: &mut Out) {
         for a in &n.args {
             match a {
                 Arg::Named(_, e) | Arg::Positional(e) => expr(e, out),
             }
         }
     }
-    fn pipeline(p: &Pipeline, out: &mut Vec<(String, f64)>) {
+    fn pipeline(p: &Pipeline, out: &mut Out) {
         p.0.iter().for_each(|n| node(n, out));
+    }
+    fn pattern(p: &PatternExpr, out: &mut Out) {
+        match p {
+            PatternExpr::Beat(b) => out.push((b.id.clone(), ControlValue::Steps(b.steps.clone()))),
+            PatternExpr::Prob(_, inner) => pattern(inner, out),
+            _ => {}
+        }
     }
     let mut out = Vec::new();
     program.fns.iter().for_each(|f| pipeline(&f.body, &mut out));
@@ -180,7 +223,10 @@ fn collect_knobs(program: &Program) -> Vec<(String, f64)> {
         for lane in &st.lanes {
             match &lane.kind {
                 LaneKind::Continuous(p) => pipeline(p, &mut out),
-                LaneKind::Triggered { voice, .. } => pipeline(voice, &mut out),
+                LaneKind::Triggered { pattern: pat, voice, .. } => {
+                    pattern(pat, &mut out);
+                    pipeline(voice, &mut out);
+                }
             }
         }
     }
@@ -268,7 +314,8 @@ fn build_one_lane(
             Ok(LaneRuntime::Continuous(chain))
         }
         LaneKind::Triggered { pattern, rate, voice } => {
-            let compiled = CompiledPattern::compile(pattern);
+            let compiled = CompiledPattern::compile(pattern, globals);
+            let auto_vel = is_beat(pattern) && !uses_vel(voice, build_ctx.fns, 0);
             let beats = graph::rate_literal_beats(rate.0, rate.1);
             let step_seconds = beats * 60.0 / tempo;
             let step_samples = (step_seconds * sample_rate).max(1.0);
@@ -279,6 +326,7 @@ fn build_one_lane(
                 step_index: 0,
                 voice_pipeline: voice.clone(),
                 voices: vec![],
+                auto_vel,
             }))
         }
     }
@@ -411,6 +459,10 @@ fn process_instance(
                         t.step_index += 1;
                         t.next_step_at += t.step_samples;
                         if !matches!(tok, PatternToken::Rest) {
+                            let voice_gain = match tok {
+                                PatternToken::Num(v) if t.auto_vel => v as f32,
+                                _ => 1.0,
+                            };
                             let mut env = globals.clone();
                             match tok {
                                 PatternToken::Pitch(p) => {
@@ -435,16 +487,23 @@ fn process_instance(
                                 gate_samples_hint: t.step_samples.max(1.0) as u64,
                             };
                             match graph::build_pipeline(&t.voice_pipeline, &env, &mut build_ctx) {
-                                Ok(chain) => t.voices.push(chain),
+                                Ok(chain) => t.voices.push((chain, voice_gain)),
                                 Err(e) => eprintln!("stater: voice build error: {}", e),
                             }
                         }
                     }
                 }
-                t.voices.retain_mut(|v| {
+                t.voices.retain_mut(|(v, g)| {
+                    let sends_before = sends_out.len();
                     let (l, r) = v.process(ctx, (0.0, 0.0), sends_out);
-                    lane_mix.0 += l;
-                    lane_mix.1 += r;
+                    if *g != 1.0 {
+                        for (_, s) in &mut sends_out[sends_before..] {
+                            s.0 *= *g;
+                            s.1 *= *g;
+                        }
+                    }
+                    lane_mix.0 += l * *g;
+                    lane_mix.1 += r * *g;
                     !v.finished()
                 });
             }
@@ -485,6 +544,7 @@ impl Engine {
             hush_fade: None,
             lets_fingerprint: String::new(),
             controls: HashMap::new(),
+            beats: HashMap::new(),
             muted: HashSet::new(),
             solo: None,
         }
@@ -512,6 +572,7 @@ impl Engine {
             hush_fade: None,
             lets_fingerprint: String::new(),
             controls: HashMap::new(),
+            beats: HashMap::new(),
             muted: HashSet::new(),
             solo: None,
         };
@@ -748,7 +809,7 @@ impl Engine {
         program: &Program,
         ticket: u64,
         start_candidates: &[String],
-        control_values: &[(String, f64)],
+        control_values: &[(String, ControlValue)],
     ) -> Result<EvalOutcome, String> {
         // 新しいノブのセルは先に作る（グラフを組むときに参照するため）。値をそろえるのは成功してから
         self.sync_controls(program, &[]);
@@ -792,14 +853,24 @@ impl Engine {
     }
 
     /// 新しいノブのセルを作り、評価したノブの値をテキストの値にそろえる。
-    fn sync_controls(&mut self, program: &Program, control_values: &[(String, f64)]) {
-        for (id, value) in collect_knobs(program) {
-            self.controls.entry(id).or_insert_with(|| Arc::new(ControlCell::new(value)));
+    fn sync_controls(&mut self, program: &Program, control_values: &[(String, ControlValue)]) {
+        for (id, value) in collect_controls(program) {
+            match value {
+                ControlValue::Num(v) => {
+                    self.controls.entry(id).or_insert_with(|| Arc::new(ControlCell::new(v)));
+                }
+                ControlValue::Steps(steps) => {
+                    // 長さが変わったら新しいセルにする。再生中のレーンは古いセルを持ったまま、
+                    // ループの終わりで作り直されるときに新しいセルに切り替わる
+                    let same_len = self.beats.get(&id).is_some_and(|c| c.len() == steps.len());
+                    if !same_len {
+                        self.beats.insert(id, Arc::new(BeatCell::new(&steps)));
+                    }
+                }
+            }
         }
         for (id, value) in control_values {
-            if let Some(c) = self.controls.get(id) {
-                c.set(*value);
-            }
+            self.set_control(id, value);
         }
         self.install_controls();
     }
@@ -808,16 +879,17 @@ impl Engine {
         for (id, cell) in &self.controls {
             self.globals.insert(graph::knob_key(id), EnvVal::Control(cell.clone()));
         }
+        for (id, cell) in &self.beats {
+            self.globals.insert(graph::beat_key(id), EnvVal::Beat(cell.clone()));
+        }
     }
 
-    /// ノブの値を変える（評価なしで、すぐに音に反映される）。未知の ID なら false
-    pub fn set_control(&mut self, id: &str, value: f64) -> bool {
-        match self.controls.get(id) {
-            Some(c) => {
-                c.set(value);
-                true
-            }
-            None => false,
+    /// コントロールの値を変える（評価なしで、すぐに音に反映される）。
+    /// 未知の ID、種類の違う値、長さの違うステップ列なら false
+    pub fn set_control(&mut self, id: &str, value: &ControlValue) -> bool {
+        match value {
+            ControlValue::Num(v) => self.controls.get(id).map(|c| c.set(*v)).is_some(),
+            ControlValue::Steps(steps) => self.beats.get(id).is_some_and(|c| c.set(steps)),
         }
     }
 

@@ -1,22 +1,36 @@
-use crate::lang::ast::{PatternExpr, PatternToken};
+use crate::dsp::graph::{beat_key, Env, EnvVal};
+use crate::dsp::util_nodes::BeatCell;
+use crate::lang::ast::{PatternExpr, PatternToken, BEAT_ACCENT, BEAT_HIT};
 use rand::Rng;
+use std::sync::Arc;
+
+/// beat の強さ（language.md：`x` は普通、`X` はアクセント）
+pub const BEAT_HIT_VEL: f64 = 0.7;
+pub const BEAT_ACCENT_VEL: f64 = 1.0;
 
 pub enum CompiledPattern {
     Seq(Vec<PatternToken>),
     Euclidean(Vec<bool>),
     Choice(Vec<PatternToken>),
     Prob(f64, Box<CompiledPattern>),
+    /// ステップ列はセルから毎回読む（評価しなくてもボタン操作が次のステップから効く）
+    Beat(Arc<BeatCell>),
 }
 
 impl CompiledPattern {
-    pub fn compile(expr: &PatternExpr) -> Self {
+    /// `globals` は、beat のセル（`beat_key(id)`）を探すのに使う。なければテキストの値で作る
+    pub fn compile(expr: &PatternExpr, globals: &Env) -> Self {
         match expr {
+            PatternExpr::Beat(b) => match globals.get(&beat_key(&b.id)) {
+                Some(EnvVal::Beat(cell)) if cell.len() == b.steps.len() => CompiledPattern::Beat(cell.clone()),
+                _ => CompiledPattern::Beat(Arc::new(BeatCell::new(&b.steps))),
+            },
             PatternExpr::Seq(toks) => CompiledPattern::Seq(toks.clone()),
             PatternExpr::Choice(toks) => CompiledPattern::Choice(toks.clone()),
             PatternExpr::Euclidean { hits, steps, rotate } => {
                 CompiledPattern::Euclidean(euclidean_bools(*hits as usize, *steps as usize, *rotate as usize))
             }
-            PatternExpr::Prob(p, inner) => CompiledPattern::Prob(*p, Box::new(CompiledPattern::compile(inner))),
+            PatternExpr::Prob(p, inner) => CompiledPattern::Prob(*p, Box::new(CompiledPattern::compile(inner, globals))),
         }
     }
 
@@ -26,6 +40,7 @@ impl CompiledPattern {
             CompiledPattern::Euclidean(b) => b.len().max(1),
             CompiledPattern::Choice(t) => t.len().max(1),
             CompiledPattern::Prob(_, inner) => inner.len(),
+            CompiledPattern::Beat(c) => c.len().max(1),
         }
     }
 
@@ -52,6 +67,16 @@ impl CompiledPattern {
                     PatternToken::Rest
                 } else {
                     t[rng.gen_range(0..t.len())]
+                }
+            }
+            CompiledPattern::Beat(c) => {
+                if c.is_empty() {
+                    return PatternToken::Rest;
+                }
+                match c.get(index) {
+                    BEAT_HIT => PatternToken::Num(BEAT_HIT_VEL),
+                    BEAT_ACCENT => PatternToken::Num(BEAT_ACCENT_VEL),
+                    _ => PatternToken::Rest,
                 }
             }
             CompiledPattern::Prob(p, inner) => {
