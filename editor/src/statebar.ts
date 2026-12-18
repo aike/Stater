@@ -99,14 +99,14 @@ export class StateBar {
     el: HTMLElement,
     private readonly actions: StateBarActions,
   ) {
-    const evalBtn = headerButton("sb-eval", "↵", "Eval", "⌘↵", "カーソルのあるブロックを評価する（⌘↵）", () => actions.evaluate());
+    const evalBtn = headerButton("sb-eval", "↵", "Eval", "⌘↵", "Evaluate the block at the cursor (⌘↵)", () => actions.evaluate());
     this.rows = document.createElement("div");
     this.rows.className = "sb-rows";
     // スタートとストップは eval から離して右端に置く（うっかり押さないように）
     const transport = document.createElement("div");
     transport.className = "sb-transport";
-    this.startBtn = headerButton("sb-start", "▶", "Start", "⌘⇧↵", "全体を評価して再生する（⌘⇧↵）", () => actions.start());
-    this.stopBtn = headerButton("sb-stop", "■", "Stop", "⌘.", "すべて止める（⌘.）", () => actions.stop());
+    this.startBtn = headerButton("sb-start", "▶", "Start", "⌘⇧↵", "Evaluate everything and play (⌘⇧↵)", () => actions.start());
+    this.stopBtn = headerButton("sb-stop", "■", "Stop", "⌘.", "Stop everything (⌘.)", () => actions.stop());
     transport.append(this.startBtn, this.stopBtn);
     el.replaceChildren(evalBtn, this.rows, transport);
   }
@@ -172,12 +172,12 @@ export class StateBar {
       chip.textContent = b.name ?? b.id;
       const key = i < 9 ? `⌘${i + 1}` : "";
       chip.title =
-        `${b.id}${v.modified.has(b.id) ? "（評価後に変更あり）" : ""}${isEvaluated(state, b.id) ? "" : "（未評価）"}\n` +
-        `クリック: カーソルを移動 / ⌘+クリック${key ? `・${key}` : ""}: 次の小節でこのステートへ`;
+        `${b.id}${v.modified.has(b.id) ? " (changed since last eval)" : ""}${isEvaluated(state, b.id) ? "" : " (not evaluated)"}\n` +
+        `Click: jump to it / ⌘+click${key ? ` or ${key}` : ""}: switch to this state at the next bar`;
       chip.addEventListener("click", (e) => (e.metaKey || e.ctrlKey ? this.actions.play(b) : this.actions.jump(b)));
       top.appendChild(chip);
     });
-    if (!players.length) top.appendChild(note("（なし）"));
+    if (!players.length) top.appendChild(note("(none)"));
     const pos = info.position;
     if (info.next) {
       const target = players.find((b) => b.id === info.next!.blockId);
@@ -185,7 +185,7 @@ export class StateBar {
       const n = note(label + remainingLabel(info.next.atBeat, pos, null));
       n.classList.add("sb-next-label");
       this.live.next = { el: n, label, atBeat: info.next.atBeat };
-      n.title = `予約中の遷移（通算 ${info.next.atBeat.toFixed(1)} 拍目に切り替わる見込み）`;
+      n.title = `Scheduled transition (expected at beat ${info.next.atBeat.toFixed(1)})`;
       top.appendChild(n);
     }
 
@@ -205,19 +205,19 @@ export class StateBar {
       f.append(l, v);
       right.appendChild(f);
     };
-    field("♩", pos ? formatTempo(pos.tempo) : "–", "テンポ（BPM）");
-    field("bar", pos ? `${pos.bar + 1}/${pos.loopBars}` : "–", "ループ内の小節 / ループの小節数（loop_bars）", "sb-bar");
+    field("♩", pos ? formatTempo(pos.tempo) : "–", "Tempo (BPM)");
+    field("bar", pos ? `${pos.bar + 1}/${pos.loopBars}` : "–", "Bar in the loop / bars per loop (loop_bars)", "sb-bar");
     // 拍の点（エンジンの時計に合わせて、毎フレーム tick で動かす）
     const dots = document.createElement("span");
     dots.className = "sb-beats";
-    dots.title = "小節の中の拍";
+    dots.title = "Beat in the bar";
     for (let i = 0; i < (pos?.beatsPerBar ?? 4); i++) dots.appendChild(document.createElement("i"));
     right.appendChild(dots);
     this.live.dots = dots;
     this.live.lastBeat = -1;
-    field("loop_count", pos ? String(pos.loopCount) : "–", `${pos?.state ?? ""}：完了したループの回数（loop_count）`);
+    field("loop_count", pos ? String(pos.loopCount) : "–", `${pos?.state ?? ""}: loops completed (loop_count)`);
     const master = this.meters.get("master") ?? new TrackMeter("sb-meter-master");
-    master.el.title = "全体の出力（master）";
+    master.el.title = "Master output";
     right.appendChild(master.el);
     top.appendChild(right);
 
@@ -230,14 +230,14 @@ export class StateBar {
       const name = document.createElement("button");
       name.className = "sb-lane-name";
       name.textContent = label;
-      name.title = `${b.id}\nクリック: カーソルを移動`;
+      name.title = `${b.id}\nClick: jump to it`;
       name.addEventListener("click", () => this.actions.jump(b));
       const meter = this.meters.get(b.id) ?? new TrackMeter();
       meters.set(b.id, meter);
       const m = document.createElement("button");
       m.className = "sb-toggle";
       m.textContent = "M";
-      m.title = "ミュート（⌘M）";
+      m.title = "Mute (⌘M)";
       m.classList.toggle("on", this.actions.isMuted(b.id));
       m.addEventListener("click", () => this.actions.mute(b));
       chip.append(name, meter.el, m);
@@ -245,7 +245,7 @@ export class StateBar {
         const s = document.createElement("button");
         s.className = "sb-toggle";
         s.textContent = "S";
-        s.title = "ソロ（⌘⇧M）";
+        s.title = "Solo (⌘⇧M)";
         s.classList.toggle("on", info.solo === b.id);
         s.addEventListener("click", () => this.actions.solo(b));
         chip.appendChild(s);
@@ -253,7 +253,7 @@ export class StateBar {
       bottom.appendChild(chip);
     };
     for (const { l, p } of lanes) track(l, live.length > 1 ? `${p.name}.${l.name}` : (l.name ?? l.id), true, "");
-    if (!lanes.length) bottom.appendChild(note(live.length ? "（なし）" : "停止中"));
+    if (!lanes.length) bottom.appendChild(note(live.length ? "(none)" : "stopped"));
     if (buses.length) {
       const sep = document.createElement("span");
       sep.className = "sb-sep";

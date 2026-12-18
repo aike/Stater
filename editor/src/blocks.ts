@@ -143,11 +143,11 @@ class BlockMarker extends GutterMarker {
 }
 
 const STATE_LABEL: Record<BlockView["state"], string> = {
-  idle: "未評価／停止中",
-  live: "反映済み",
-  muted: "ミュート",
-  error: "エラー",
-  pending: "反映待ち",
+  idle: "not evaluated / stopped",
+  live: "live",
+  muted: "muted",
+  error: "error",
+  pending: "pending",
 };
 
 const blockGutter = gutter({
@@ -162,7 +162,7 @@ const blockGutter = gutter({
     const lane = v.blocks.find((c) => c.parent === b.id && overlaps(c));
     const shown = lane?.state === "muted" ? lane : b;
     const cls = `lc-bm-${shown.state}${modified ? " lc-bm-modified" : ""}`;
-    const title = `${shown.id}: ${STATE_LABEL[shown.state]}${modified ? "（評価後に変更あり）" : ""}`;
+    const title = `${shown.id}: ${STATE_LABEL[shown.state]}${modified ? " (changed since last eval)" : ""}`;
     return new BlockMarker(cls, title);
   },
   lineMarkerChange: (u) => u.startState.field(blocksField) !== u.state.field(blocksField),

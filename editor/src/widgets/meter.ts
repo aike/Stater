@@ -58,7 +58,7 @@ class MeterWidget extends WidgetType {
     c.height = Math.round(h * dpr);
     c.style.width = `${w}px`;
     c.style.height = `${h}px`;
-    c.title = `${this.m.id}（meter.${this.m.kind}）\nクリックで元の文字を編集`;
+    c.title = `${this.m.id} (meter.${this.m.kind})\nClick to edit the text`;
     return c;
   }
 

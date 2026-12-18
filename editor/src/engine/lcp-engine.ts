@@ -89,15 +89,15 @@ export class LcpEngine {
         clearInterval(this.pingTimer);
         this.clock.reset();
         this.stepClocks.clear();
-        opts.onStatus({ connected: false, label: `${this.engineName}: 切断（再接続中…）` });
-        opts.log({ level: "error", text: "エンジンとの接続が切れました。再接続します" });
+        opts.onStatus({ connected: false, label: `${this.engineName}: disconnected (reconnecting…)` });
+        opts.log({ level: "error", text: "Lost connection to the engine. Reconnecting…" });
       },
       onNotify: (m) => this.onNotify(m),
     });
   }
 
   start() {
-    this.opts.onStatus({ connected: false, label: "engine: 接続中…" });
+    this.opts.onStatus({ connected: false, label: "engine: connecting…" });
     this.client.start();
   }
 
@@ -206,7 +206,7 @@ export class LcpEngine {
       const from = Math.min(r.from, len);
       const to = Math.min(Math.max(r.to, from), len);
       const severity = d.severity === "warning" ? "warning" : d.severity === "info" ? "info" : "error";
-      const count = d.count > 1 ? `（×${d.count}）` : "";
+      const count = d.count > 1 ? ` (×${d.count})` : "";
       out.push({ from, to, severity, message: d.message + count, source: typeof source === "string" ? source : source(d) });
     }
     return out;
@@ -232,12 +232,12 @@ export class LcpEngine {
         positionEncodings: ["utf-8", "utf-16"],
       });
     } catch (e) {
-      this.opts.log({ level: "error", text: `ハンドシェイクに失敗しました: ${e}` });
+      this.opts.log({ level: "error", text: `Handshake failed: ${e}` });
       return;
     }
     if (!res.ok) {
-      this.opts.log({ level: "error", text: `エンジンに接続できません: ${res.error?.message}` });
-      this.opts.onStatus({ connected: false, label: "engine: 非対応" });
+      this.opts.log({ level: "error", text: `Cannot connect to the engine: ${res.error?.message}` });
+      this.opts.onStatus({ connected: false, label: "engine: unsupported" });
       return;
     }
     this.encoding = res.positionEncoding === "utf-16" ? "utf-16" : "utf-8";
@@ -246,7 +246,7 @@ export class LcpEngine {
     const sid = res.session?.id ?? null;
     if (this.sessionId && sid !== this.sessionId) {
       // §13.3：自動では再評価しない
-      this.opts.log({ level: "error", text: "エンジンが再起動しました。⌘⇧↵ で全体を評価し直してください" });
+      this.opts.log({ level: "error", text: "The engine restarted. Press ⌘⇧↵ to evaluate everything again" });
       const view = this.opts.view();
       view.dispatch({ effects: [clearBlocks.of(null), clearControls.of(null)] });
       this.solo = null;
@@ -262,7 +262,7 @@ export class LcpEngine {
       this.opts.view().dispatch({ effects: setSessionInfo.of({ labels: { player: labels.player, child: labels.child } }) });
     }
     this.opts.onStatus({ connected: true, label: this.engineName });
-    this.opts.log({ level: "info", text: `${this.engineName} に接続しました` });
+    this.opts.log({ level: "info", text: `Connected to ${this.engineName}` });
     this.scheduleAnalyze(0);
   }
 
@@ -270,7 +270,7 @@ export class LcpEngine {
 
   async evaluate(scope: EvalScope) {
     if (!this.client.connected) {
-      this.opts.log({ level: "error", text: "エンジンに接続していません" });
+      this.opts.log({ level: "error", text: "Not connected to the engine" });
       return;
     }
     const view = this.opts.view();
@@ -304,7 +304,7 @@ export class LcpEngine {
     try {
       res = await this.client.request({ type: "eval", docVersion: version, text, target, path: this.opts.path() });
     } catch (e) {
-      this.opts.log({ level: "error", text: `評価に失敗しました: ${e}` });
+      this.opts.log({ level: "error", text: `Evaluation failed: ${e}` });
       return;
     }
 
@@ -326,11 +326,11 @@ export class LcpEngine {
       const kept = this.currentDiagnostics((d) => !(d.source?.startsWith(SRC_EVAL) && ids.includes(d.source.slice(SRC_EVAL.length))));
       view.dispatch(setDiagnostics(view.state, [...kept, ...evalDiags]));
       const names = ids.join(", ");
-      this.opts.log({ level: "info", text: `評価: ${names}` });
+      this.opts.log({ level: "info", text: `Evaluated: ${names}` });
     } else {
       const kept = this.currentDiagnostics((d) => !d.source?.startsWith(SRC_EVAL));
       view.dispatch(setDiagnostics(view.state, [...kept, ...evalDiags]));
-      this.opts.log({ level: "error", text: res.error?.message ?? "評価に失敗しました" });
+      this.opts.log({ level: "error", text: res.error?.message ?? "Evaluation failed" });
       for (const d of res.diagnostics ?? []) {
         if (d.source !== "parse") this.opts.log({ level: "error", text: `  ${d.blockId ? d.blockId + ": " : ""}${d.message}` });
       }
@@ -342,11 +342,11 @@ export class LcpEngine {
 
   async command(text: string): Promise<boolean> {
     if (!this.client.connected) {
-      this.opts.log({ level: "error", text: "エンジンに接続していません" });
+      this.opts.log({ level: "error", text: "Not connected to the engine" });
       return false;
     }
     if (!this.caps.commands) {
-      this.opts.log({ level: "error", text: "このエンジンはライブコマンドに対応していません" });
+      this.opts.log({ level: "error", text: "This engine does not support live commands" });
       return false;
     }
     try {
@@ -474,7 +474,7 @@ export class LcpEngine {
   async play(blockId: string) {
     if (!this.canPlay) return;
     const res: Json = await this.client.request({ type: "block/play", blockId }).catch((e) => ({ ok: false, error: { message: String(e) } }));
-    if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? `${blockId} を再生できません` });
+    if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? `Cannot play ${blockId}` });
     else if (res.message) this.opts.log({ level: "info", text: res.message });
   }
 
@@ -485,7 +485,7 @@ export class LcpEngine {
     const pos = view.state.selection.main.head;
     // レーン（子ブロック）か、バス（トップレベルのトラック）
     const lane = childBlockAt(view.state, pos) ?? blocksOf(view.state).find((b) => b.mixer && b.from <= pos && pos <= b.to) ?? null;
-    if (!lane) this.opts.log({ level: "error", text: "ミュートとソロはレーン（ミュートはバスも）の中で使います" });
+    if (!lane) this.opts.log({ level: "error", text: "Put the cursor in a lane to mute or solo it (buses can be muted too)" });
     return lane;
   }
 
@@ -494,7 +494,7 @@ export class LcpEngine {
     // ソロで聞こえないだけのレーンは、ミュートとしては扱わない
     const muted = this.mutedIds.has(lane.id);
     const res = await this.client.request({ type: "block/mute", blockId: lane.id, muted: !muted }).catch((e) => ({ ok: false, error: { message: String(e) } }));
-    if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? "ミュートできません" });
+    if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? "Cannot mute" });
     else if (muted) this.mutedIds.delete(lane.id);
     else this.mutedIds.add(lane.id);
   }
@@ -508,8 +508,8 @@ export class LcpEngine {
     if (!this.client.connected || !this.caps.mute || !lane) return;
     const next = this.solo === lane.id ? null : lane.id;
     const res = await this.client.request({ type: "block/solo", blockId: next }).catch((e) => ({ ok: false, error: { message: String(e) } }));
-    if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? "ソロにできません" });
-    else this.opts.log({ level: "info", text: next ? `ソロ: ${next}` : "ソロ解除" });
+    if (!res.ok) this.opts.log({ level: "error", text: res.error?.message ?? "Cannot solo" });
+    else this.opts.log({ level: "info", text: next ? `Solo: ${next}` : "Solo off" });
   }
 
   // ---- 通知 ----

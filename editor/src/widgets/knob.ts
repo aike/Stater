@@ -195,8 +195,8 @@ class KnobWidget extends WidgetType {
     dom.classList.toggle("lc-knob-unevaluated", !this.evaluated);
     dom.title =
       `${c.label}: ${formatValue(c, this.value)}  [${c.min} – ${c.max}${c.curve === "exp" ? ", exp" : ""}]\n${c.id}` +
-      (this.evaluated ? "" : "\n未評価：評価するまで音には反映されません") +
-      "\nドラッグ: 変更 / Shift+ドラッグ: 微調整 / ホイール / ダブルクリック: 評価時の値に戻す";
+      (this.evaluated ? "" : "\nNot evaluated: changes are not heard until you evaluate") +
+      "\nDrag: change / Shift+drag: fine / Wheel / Double-click: reset to the evaluated value";
   }
 
   ignoreEvent() {

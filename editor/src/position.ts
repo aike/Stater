@@ -20,11 +20,11 @@ export function barsUntil(atBeat: number, pos: BarPos | null): number | null {
 export function remainingLabel(atBeat: number, pos: BarPos | null, beatNow: number | null): string {
   if (beatNow !== null && pos) {
     const beats = Math.max(1, Math.ceil(atBeat - beatNow - 1e-6));
-    if (beats <= pos.beatsPerBar) return `（あと ${beats} 拍）`;
+    if (beats <= pos.beatsPerBar) return ` (in ${beats} beat${beats === 1 ? "" : "s"})`;
   }
   const n = barsUntil(atBeat, pos);
   if (n === null) return "";
-  return n <= 1 ? "（次の小節）" : `（あと ${n} 小節）`;
+  return n <= 1 ? " (next bar)" : ` (in ${n} bars)`;
 }
 
 /** 小節の中の拍（0 から）。時計が合っていなければ null */

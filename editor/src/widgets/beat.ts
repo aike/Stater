@@ -60,8 +60,8 @@ export class BeatWidget extends WidgetType {
     dom.dataset.controlId = this.c.id;
     dom.title =
       `${this.c.label}: ${steps.length} steps\n${this.c.id}` +
-      (this.evaluated ? "" : "\n未評価：評価するまで音には反映されません") +
-      "\nクリック: オン／オフ / Shift+クリック: アクセント / ドラッグ: まとめて塗る";
+      (this.evaluated ? "" : "\nNot evaluated: changes are not heard until you evaluate") +
+      "\nClick: on/off / Shift+click: accent / Drag: paint";
   }
 
   ignoreEvent() {

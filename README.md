@@ -49,7 +49,7 @@ Nothing plays at first. `⌘↵` evaluates the block under the cursor (a `state`
 | `⌘M` / `⌘⇧M` | mute / solo the lane at the cursor (20 ms fade) |
 | `⌘1`–`⌘9` | switch to the n-th state at the next bar (same as ⌘-clicking it in the header) |
 | `⌘.` / `⌘⇧.` | hush / panic (also cuts reverb tails) |
-| `⌘=` / `⌘-` / `⌘0` | font size up / down / reset |
+| `⌘=` (or `⌘+`) / `⌘-` / `⌘0` | font size up / down / reset |
 | `⌃⌘F` / `⌘⇧F` | fullscreen / performance mode (fullscreen, larger text, console hidden, cursor line emphasized) |
 
 Unsaved changes are autosaved every 3 seconds to `.<name>.autosave` next to the file; if the editor quits without saving, it offers to restore them the next time the file is opened.

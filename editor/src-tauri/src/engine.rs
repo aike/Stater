@@ -38,7 +38,7 @@ fn find_engine() -> Result<Option<PathBuf>, String> {
             return Ok(None);
         }
         let path = PathBuf::from(p);
-        return if path.is_file() { Ok(Some(path)) } else { Err(format!("LCEDITOR_ENGINE が見つかりません: {}", path.display())) };
+        return if path.is_file() { Ok(Some(path)) } else { Err(format!("LCEDITOR_ENGINE not found: {}", path.display())) };
     }
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
         let candidate = dir.join(exe_name());
@@ -52,21 +52,21 @@ fn find_engine() -> Result<Option<PathBuf>, String> {
         if release.is_file() {
             return Ok(Some(release));
         }
-        return Err("エンジンが見つかりません。リポジトリのルートで `cargo build --release -p stater` を実行してください".into());
+        return Err("Engine not found. Run `cargo build --release -p stater` at the repository root".into());
     }
-    Err("エンジン（stater）が見つかりません".into())
+    Err("Engine (stater) not found".into())
 }
 
 impl EngineProcess {
     pub fn spawn() -> EngineProcess {
         match find_engine() {
-            Ok(None) => EngineProcess { child: Mutex::new(None), detail: "LCEDITOR_ENGINE=none：別に起動したエンジンに接続します".into() },
+            Ok(None) => EngineProcess { child: Mutex::new(None), detail: "LCEDITOR_ENGINE=none: connecting to an engine started separately".into() },
             Ok(Some(path)) => match Command::new(&path).args(["--serve", "--exit-with-stdin"]).stdin(Stdio::piped()).spawn() {
                 Ok(child) => EngineProcess {
                     child: Mutex::new(Some(child)),
-                    detail: format!("エンジンを起動しました: {}", path.display()),
+                    detail: format!("Started the engine: {}", path.display()),
                 },
-                Err(e) => EngineProcess { child: Mutex::new(None), detail: format!("エンジンを起動できません（{}）: {}", path.display(), e) },
+                Err(e) => EngineProcess { child: Mutex::new(None), detail: format!("Cannot start the engine ({}): {}", path.display(), e) },
             },
             Err(msg) => EngineProcess { child: Mutex::new(None), detail: msg },
         }
@@ -78,7 +78,7 @@ impl EngineProcess {
             Some(c) => match c.try_wait() {
                 Ok(Some(status)) => {
                     // ポートが使用中なら既存のエンジンにつながるので、エラーにはしない
-                    return EngineInfo { spawned: true, detail: format!("起動したエンジンは終了しました（{}）。既存のエンジンがあればそちらに接続します", status) };
+                    return EngineInfo { spawned: true, detail: format!("The engine we started has exited ({}). Connecting to an existing engine if there is one", status) };
                 }
                 _ => true,
             },

@@ -17,8 +17,8 @@ import { setupCommandLine } from "./commandline";
 
 const ENGINE_URL = "ws://127.0.0.1:7770/lcp";
 
-const DEFAULT_DOC = `// lceditor — ⌘↵ カーソルのブロックを評価 · ⌘⇧↵ 全体 · ⌘L コマンド · ⌘. 停止
-// ノブ: knob(値, 最小..最大, exp) · ボタン: beat("x.x. x.xX") · メーター: meter.level/scope/spectrum() · ⌘M ミュート · ⌘⇧M ソロ
+const DEFAULT_DOC = `// lceditor — ⌘↵ eval block at cursor · ⌘⇧↵ eval all · ⌘L command · ⌘. stop
+// knob: knob(value, min..max, exp) · steps: beat("x.x. x.xX") · meters: meter.level/scope/spectrum/keys() · ⌘M mute · ⌘⇧M solo
 tempo: 120
 
 state main {
@@ -57,7 +57,7 @@ function updateTitle() {
   const name = currentPath ? file.basename(currentPath) : "untitled";
   const mark = dirty ? " •" : "";
   appWindow.setTitle(`${name}${mark} — lceditor`).catch(() => {});
-  fileStatus.textContent = (currentPath ?? "(未保存)") + mark;
+  fileStatus.textContent = (currentPath ?? "(unsaved)") + mark;
 }
 
 function setDirty(d: boolean) {
@@ -109,7 +109,7 @@ invoke<{ spawned: boolean; detail: string }>("engine_info")
 
 const autosaver = new Autosaver(
   { write: file.writeAutosave, remove: file.removeAutosave },
-  (e) => log({ level: "error", text: `自動保存に失敗しました: ${e}` }),
+  (e) => log({ level: "error", text: `Autosave failed: ${e}` }),
 );
 autosaver.start(3000);
 
@@ -122,8 +122,8 @@ async function offerRecovery(view: EditorView, path: string | null, original: st
   }
   const when = new Date(saved!.savedAt * 1000).toLocaleString();
   const yes = await ask(
-    `${path ? file.basename(path) : "無題の文書"} に、保存されていない変更が残っています（${when} に自動保存）。\n復元しますか？`,
-    { title: "lceditor", kind: "warning", okLabel: "復元する", cancelLabel: "破棄する" },
+    `${path ? file.basename(path) : "Untitled"} has unsaved changes (autosaved ${when}).\nRestore them?`,
+    { title: "lceditor", kind: "warning", okLabel: "Restore", cancelLabel: "Discard" },
   );
   if (!yes) {
     await autosaver.clear(path);
@@ -134,7 +134,7 @@ async function offerRecovery(view: EditorView, path: string | null, original: st
   dirty = false;
   setDirty(true);
   autosaver.changed(saved!.text);
-  log({ level: "info", text: `自動保存から復元しました: ${saved!.autosavePath}` });
+  log({ level: "info", text: `Restored from autosave: ${saved!.autosavePath}` });
   return true;
 }
 
@@ -142,7 +142,7 @@ async function offerRecovery(view: EditorView, path: string | null, original: st
 
 async function confirmDiscard(): Promise<boolean> {
   if (!dirty) return true;
-  const ok = await ask("保存されていない変更があります。破棄しますか？", { title: "lceditor", kind: "warning" });
+  const ok = await ask("You have unsaved changes. Discard them?", { title: "lceditor", kind: "warning" });
   if (ok) await autosaver.clear();
   return ok;
 }
@@ -269,6 +269,8 @@ const view = createEditor({
     { key: "Mod-o", run: run((v) => openFile(v)), preventDefault: true },
     { key: "Mod-n", run: run((v) => newFile(v)), preventDefault: true },
     { key: "Mod-=", run: run(() => changeFontSize(1)), preventDefault: true },
+    // ⌘+ も拡大（US 配列では ⌘⇧=、JIS 配列では ⌘⇧;）
+    { key: "Mod-+", run: run(() => changeFontSize(1)), preventDefault: true },
     { key: "Mod--", run: run(() => changeFontSize(-1)), preventDefault: true },
     { key: "Mod-0", run: run(() => resetFontSize()), preventDefault: true },
     { key: "Ctrl-Mod-f", run: run(() => toggleFullscreen()), preventDefault: true },
@@ -276,7 +278,7 @@ const view = createEditor({
       key: "Mod-Shift-f",
       run: run((v) =>
         togglePerformMode((on) => {
-          log({ level: "info", text: on ? "演奏モード（⌘⇧F で戻る）" : "演奏モードを終了" });
+          log({ level: "info", text: on ? "Perform mode (⌘⇧F to exit)" : "Left perform mode" });
           requestAnimationFrame(() => v.requestMeasure());
         }),
       ),
@@ -329,7 +331,7 @@ file
 // 未保存で閉じようとしたら確認
 appWindow.onCloseRequested(async (event) => {
   if (!dirty) return;
-  const discard = await ask("保存されていない変更があります。破棄して終了しますか？", {
+  const discard = await ask("You have unsaved changes. Discard them and quit?", {
     title: "lceditor",
     kind: "warning",
   });

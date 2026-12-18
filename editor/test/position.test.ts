@@ -13,11 +13,11 @@ test("bars until the transition", () => {
 });
 
 test("remaining label counts beats in the last bar", () => {
-  assert.equal(remainingLabel(48, at(32), null), "（あと 4 小節）");
-  assert.equal(remainingLabel(36, at(32), null), "（次の小節）");
-  assert.equal(remainingLabel(36, at(32), 33.5), "（あと 3 拍）");
-  assert.equal(remainingLabel(36, at(32), 35.99), "（あと 1 拍）");
-  assert.equal(remainingLabel(48, at(32), 33), "（あと 4 小節）");
+  assert.equal(remainingLabel(48, at(32), null), " (in 4 bars)");
+  assert.equal(remainingLabel(36, at(32), null), " (next bar)");
+  assert.equal(remainingLabel(36, at(32), 33.5), " (in 3 beats)");
+  assert.equal(remainingLabel(36, at(32), 35.99), " (in 1 beat)");
+  assert.equal(remainingLabel(48, at(32), 33), " (in 4 bars)");
 });
 
 test("beat in bar and current step", () => {
