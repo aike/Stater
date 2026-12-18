@@ -4,22 +4,23 @@ Stater 用のライブコーディングエディタ（Tauri + CodeMirror 6）�
 
 ## 開発
 
-リポジトリルートの `./run.sh [file.stater]` で、エンジンとエディタをまとめて起動できる（既定は `examples/demo.stater`）。個別に起動する場合：
+リポジトリルートの `./run.sh [file.stater]` で起動する（既定は `examples/demo.stater`）。エディタは起動時にエンジン（`stater --serve`）を別プロセスとして起動し、`ws://127.0.0.1:7770/lcp` でつなぐ（[`../docs/protocol.md`](../docs/protocol.md)）。エディタを閉じるとエンジンも終了する。
+
+エンジンは次の順で探す：環境変数 `LCEDITOR_ENGINE` → エディタと同じフォルダの `stater` → （開発ビルドのみ）`target/release/stater`。別に起動したエンジンにつなぐ場合は `LCEDITOR_ENGINE=none` にする。
+
+個別に起動する場合：
 
 ```sh
+cargo build --release -p stater   # リポジトリルートで。エディタが起動するエンジン
 cd editor
 npm install
 npm run tauri dev
 ```
 
-現在はプロトコル未実装の暫定連携で、`⌘↵` でファイルを保存し、別のターミナルで起動した stater エンジンがホットリロードする。
-
-```sh
-cargo run --release -- path/to/file.stater   # リポジトリルートで
-```
-
 ## テスト
 
 ```sh
-node --test test/annotations.test.ts
+node --test test/annotations.test.ts test/positions.test.ts
 ```
+
+エンジンと実際につなぐ結合テスト（ヘッドレス Chrome。音は出さない）の手順は `test/lcp-ui.html` の先頭にある。

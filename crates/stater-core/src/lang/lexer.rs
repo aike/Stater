@@ -63,6 +63,9 @@ impl fmt::Display for Token {
 pub struct SpannedToken {
     pub tok: Token,
     pub line: usize,
+    /// ソース上のバイト位置（半開区間 [start, end)）
+    pub start: usize,
+    pub end: usize,
 }
 
 pub struct Lexer<'a> {
@@ -75,6 +78,8 @@ pub struct Lexer<'a> {
 pub struct LexError {
     pub message: String,
     pub line: usize,
+    /// エラー位置（バイト）
+    pub pos: usize,
 }
 
 impl fmt::Display for LexError {
@@ -144,15 +149,46 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    pub fn tokenize(mut self) -> Result<Vec<SpannedToken>, LexError> {
+    pub fn tokenize(self) -> Result<Vec<SpannedToken>, LexError> {
+        let (toks, err) = self.tokenize_partial();
+        match err {
+            Some(e) => Err(e),
+            None => Ok(toks),
+        }
+    }
+
+    /// エラーがあっても読み飛ばして最後まで続け、トークン列と最初のエラーを返す（末尾は常に Eof）。
+    pub fn tokenize_partial(mut self) -> (Vec<SpannedToken>, Option<LexError>) {
         let mut out = Vec::new();
+        let mut first_err: Option<LexError> = None;
         loop {
             self.skip_ws_and_comments();
             let line = self.line;
+            let start = self.pos;
             let Some(c) = self.peek_ch() else {
-                out.push(SpannedToken { tok: Token::Eof, line });
-                break;
+                out.push(SpannedToken { tok: Token::Eof, line, start, end: start });
+                return (out, first_err);
             };
+            match self.next_token(c, line) {
+                Ok(tok) => out.push(SpannedToken { tok, line, start, end: self.pos }),
+                Err(mut e) => {
+                    // 最初のエラーを記録し、1 バイト以上読み飛ばして続ける
+                    e.pos = start;
+                    first_err.get_or_insert(e);
+                    if self.pos == start {
+                        self.advance();
+                    }
+                    // UTF-8 の途中で止まらないようにする
+                    while self.pos < self.src.len() && (self.src[self.pos] & 0xC0) == 0x80 {
+                        self.pos += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn next_token(&mut self, c: u8, line: usize) -> Result<Token, LexError> {
+        {
             let tok = match c {
                 b'(' => { self.advance(); Token::LParen }
                 b')' => { self.advance(); Token::RParen }
@@ -207,7 +243,7 @@ impl<'a> Lexer<'a> {
                         self.advance();
                         Token::Pipe
                     } else {
-                        return Err(LexError { message: "expected '|>'".into(), line });
+                        return Err(LexError { message: "expected '|>'".into(), line, pos: 0 });
                     }
                 }
                 b'"' => self.lex_string(line)?,
@@ -221,12 +257,12 @@ impl<'a> Lexer<'a> {
                     return Err(LexError {
                         message: format!("unexpected character '{}'", other as char),
                         line,
+                        pos: 0,
                     });
                 }
             };
-            out.push(SpannedToken { tok, line });
+            Ok(tok)
         }
-        Ok(out)
     }
 
     fn lex_string(&mut self, line: usize) -> Result<Token, LexError> {
@@ -234,7 +270,7 @@ impl<'a> Lexer<'a> {
         let mut s = String::new();
         loop {
             match self.advance() {
-                None => return Err(LexError { message: "unterminated string".into(), line }),
+                None => return Err(LexError { message: "unterminated string".into(), line, pos: 0 }),
                 Some(b'"') => break,
                 Some(b'\\') => {
                     if let Some(esc) = self.advance() {
@@ -276,8 +312,8 @@ impl<'a> Lexer<'a> {
                 self.advance();
             }
             let den_str = std::str::from_utf8(&self.src[den_start..self.pos]).unwrap();
-            let num: u32 = num_str.parse().map_err(|_| LexError { message: "bad rate numerator".into(), line })?;
-            let den: u32 = den_str.parse().map_err(|_| LexError { message: "bad rate denominator".into(), line })?;
+            let num: u32 = num_str.parse().map_err(|_| LexError { message: "bad rate numerator".into(), line, pos: 0 })?;
+            let den: u32 = den_str.parse().map_err(|_| LexError { message: "bad rate denominator".into(), line, pos: 0 })?;
             return Ok(Token::Rate(num, den));
         }
 
@@ -298,18 +334,19 @@ impl<'a> Lexer<'a> {
                     return Err(LexError {
                         message: format!("unknown time unit '{}'", word),
                         line,
+                        pos: 0,
                     });
                 }
             };
-            let value: f64 = num_str.parse().map_err(|_| LexError { message: "bad number".into(), line })?;
+            let value: f64 = num_str.parse().map_err(|_| LexError { message: "bad number".into(), line, pos: 0 })?;
             return Ok(Token::Time(value, unit));
         }
 
         if is_float {
-            let v: f64 = num_str.parse().map_err(|_| LexError { message: "bad float".into(), line })?;
+            let v: f64 = num_str.parse().map_err(|_| LexError { message: "bad float".into(), line, pos: 0 })?;
             Ok(Token::Float(v))
         } else {
-            let v: i64 = num_str.parse().map_err(|_| LexError { message: "bad int".into(), line })?;
+            let v: i64 = num_str.parse().map_err(|_| LexError { message: "bad int".into(), line, pos: 0 })?;
             Ok(Token::Int(v))
         }
     }

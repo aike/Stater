@@ -1,0 +1,100 @@
+<!doctype html>
+<!--
+  エディタ（CodeMirror ＋ LcpEngine）と実際のエンジンをつなぐ結合テスト。音は出さない（ステートは評価しない）。
+    cargo build -p stater && ../target/debug/stater --serve --port 7798 &
+    npx vite --port 1499 &
+    node test/cdp-ui-check.mjs <chrome-debug-port> http://localhost:1499/test/lcp-ui.html shot.png
+-->
+<html><head><meta charset="UTF-8" /><link rel="stylesheet" href="/src/styles.css" /></head>
+<body><div id="app"><div id="editor"></div><div id="console"></div></div>
+<script type="module">
+import { createEditor, flash } from "/src/editor.ts";
+import { LcpEngine } from "/src/engine/lcp-engine.ts";
+import { blocksOf } from "/src/blocks.ts";
+import { forEachDiagnostic } from "@codemirror/lint";
+
+// 先頭に日本語のコメント（UTF-8 と UTF-16 で位置がずれることを確かめる）
+const DOC = `// 日本語のコメント 🎵
+tempo: 124
+
+fn pluck(freq) {
+    osc.triangle(freq: freq) |> eg.perc(decay: 0.1)
+}
+
+state intro {
+    loop_bars: 4
+    lane pad {
+        osc.saw(freq: 110) |> gain(0.2) |> out
+    }
+}
+`;
+const logs = [];
+let view;
+const engine = new LcpEngine({
+  url: "ws://127.0.0.1:7798/lcp",
+  view: () => view,
+  path: () => null,
+  log: (m) => logs.push(m),
+  onStatus: () => {},
+  onEvaluated: () => {},
+  flash,
+});
+view = createEditor({ parent: document.getElementById("editor"), doc: DOC, keys: [], onUpdate: (u) => engine.onUpdate(u) });
+engine.start();
+window.view = view;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms = 3000) {
+  for (let t = 0; t < ms; t += 25) { const v = fn(); if (v) return v; await sleep(25); }
+  throw new Error("timeout: " + fn.toString());
+}
+const diags = () => { const out = []; forEachDiagnostic(view.state, (d, from, to) => out.push({ ...d, from, to })); return out; };
+const blockById = (id) => blocksOf(view.state).find((b) => b.id === id);
+
+window.runUi = async () => {
+  const r = {};
+  await until(() => engine.connected);
+  await until(() => blocksOf(view.state).length === 3);
+  const intro = blockById("intro");
+  r.blocks = blocksOf(view.state).map((b) => `${b.id}:${b.state}`).join(" ");
+  r.introRangeOk = view.state.sliceDoc(intro.from, intro.to).startsWith("state intro {") && view.state.sliceDoc(intro.from, intro.to).endsWith("}");
+  r.gutterMarkers = document.querySelectorAll(".lc-bm-idle").length;
+
+  // カーソルを fn のブロックに置いて評価 → live
+  const pos = view.state.doc.toString().indexOf("osc.triangle");
+  view.dispatch({ selection: { anchor: pos } });
+  await engine.evaluate("cursor");
+  await until(() => blockById("pluck")?.state === "live");
+  r.fnLive = blockById("pluck").state;
+
+  // 評価後に編集 → 「変更あり」
+  view.dispatch({ changes: { from: pos, insert: " " } });
+  await until(() => document.querySelector(".lc-bm-modified"));
+  r.modifiedMark = true;
+
+  // 構文エラー → 解析の診断が、日本語の後ろでも正しい位置に出る
+  const errAt = view.state.doc.toString().indexOf("freq: 110");
+  view.dispatch({ changes: { from: errAt + 6, to: errAt + 9 } }); // "freq: " だけ残す
+  await until(() => diags().some((d) => d.source === "parse"));
+  const d = diags().find((d) => d.source === "parse");
+  r.parseDiag = { text: view.state.sliceDoc(d.from, d.to), message: d.message };
+
+  // エラーのあるブロックを評価 → 失敗、何も反映しない
+  view.dispatch({ selection: { anchor: errAt } });
+  await engine.evaluate("cursor");
+  await until(() => blockById("intro")?.state === "error");
+  r.introError = blockById("intro").state;
+
+  // 未知のステートへのコマンドは失敗
+  r.badCommand = await engine.command("goto(nope)");
+
+  // 解析の後、編集で位置がずれても診断は追従する
+  view.dispatch({ changes: { from: 0, insert: "\n\n" } });
+  const d2 = diags().find((d) => d.source === "parse");
+  r.diagFollowsEdit = view.state.sliceDoc(d2.from, d2.to) === r.parseDiag.text;
+
+  r.logs = logs.map((l) => `${l.level}: ${l.text}`);
+  return r;
+};
+window.ready = true;
+</script></body></html>

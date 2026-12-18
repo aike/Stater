@@ -28,26 +28,51 @@ never scrolls the log above it). Pass `--no-status` to turn it off:
 cargo run --release -- examples/demo.stater --no-status
 ```
 
+## Playing from the editor
+
+```
+./run.sh                       # opens examples/demo.stater
+./run.sh path/to/file.stater
+```
+
+This starts lceditor, the dedicated editor, which in turn starts the engine (`stater --serve`) as a separate process.
+They talk over the WebSocket protocol (lcp) defined in [`docs/protocol.md`](./docs/protocol.md).
+Nothing plays at first. `⌘↵` evaluates the block under the cursor (a `state`, `fn`, `bus`, `let`, …) and
+`⌘⇧↵` evaluates the whole document; playback starts from the `entry` state.
+
+| Key | Action |
+|---|---|
+| `⌘↵` | evaluate the block(s) under the cursor or selection |
+| `⇧↵` | evaluate the block(s) touching the current line |
+| `⌘⇧↵` | evaluate the whole document |
+| `⌘L` | live command field (`fadeto(build, 8bars)` etc.; `↑` `↓` history, `Esc` back) |
+| `⌘.` / `⌘⇧.` | hush / panic (also cuts reverb tails) |
+
+Syntax errors are underlined while you type. The bar on the left shows each block's state (green: applied,
+blinking yellow: waiting for the loop end, red: error, striped: edited since it was evaluated).
+
 ## Project layout
 
 This repository is a Cargo workspace containing the language, the sound engine and the editor.
 
 ```
+crates/lcp/           editor <-> engine protocol (lcp) message types, language-neutral
 crates/stater-core/   language + DSP + runtime (library, no I/O)
-  src/lang/           lexer.rs, parser.rs, ast.rs
+  src/lang/           lexer.rs, parser.rs, ast.rs, outline.rs (top-level item splitting)
+  src/session.rs      document model for the editor (per-block analysis, partial evaluation)
   src/dsp/            unit generators and graph.rs (Pipeline AST -> node chains)
   src/pattern.rs      seq / euclidean / choice / prob pattern engine
   src/transport.rs    per-state-instance tempo/bar/loop clock
   src/runtime/        the Engine: state instances, on-clauses, transitions, hot-reload diffing
-crates/stater/        the `stater` binary: CLI, cpal audio output, notify file watching, status line
+crates/stater/        the `stater` binary: CLI, cpal audio output, notify file watching, status line, `--serve` lcp server
 editor/               lceditor, the dedicated live-coding editor (Tauri + TypeScript)
 docs/language.md      language specification
-docs/protocol.md      editor <-> engine protocol (draft, not yet implemented)
+docs/protocol.md      editor <-> engine protocol (L1 and live commands implemented)
 docs/editor.md        editor specification
 examples/             .stater examples
 ```
 
-`cargo build` / `cargo run` at the root target the engine only; the editor is built with `npm run tauri dev` in `editor/` (see `editor/README.md`).
+`cargo build` / `cargo run` at the root target the engine only; run the editor with `./run.sh`, or `npm run tauri dev` in `editor/` (see `editor/README.md`).
 
 ## Known simplifications vs. the spec (v1)
 

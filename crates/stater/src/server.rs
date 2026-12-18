@@ -1,0 +1,521 @@
+//! lcp（docs/protocol.md）の WebSocket サーバー。L1 ＋ ライブコマンド。
+//!
+//! 1 度に 1 つのエディタだけを受け付ける（新しい接続が来たら古い接続を閉じる）。
+//! エンジン本体はオーディオスレッドにあるので、`AudioCmd` で操作し、
+//! `EngineEvent` を受け取って `eval/applied` と `block/state` を通知する。
+
+use std::collections::{HashMap, HashSet};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use serde_json::{json, Value};
+use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::{Message, WebSocket};
+
+use lcp::{code, BlockKind, BlockState, ClientMessage, DiagSource, Diagnostic, EvalTarget, Incoming, Range, Severity};
+use stater_core::lang::ast::TransitionCall;
+use stater_core::lang::outline::ItemKind;
+use stater_core::lang::parser::parse_command;
+use stater_core::runtime::{EngineEvent, EvalOutcome};
+use stater_core::session::{self, Analysis, Session};
+
+/// オーディオスレッドへの指示
+pub enum AudioCmd {
+    /// CLI のファイル監視によるリロード
+    Reload(stater_core::lang::ast::Program),
+    Eval {
+        program: stater_core::lang::ast::Program,
+        ticket: u64,
+        start_candidates: Vec<String>,
+        base_dir: Option<PathBuf>,
+        reply: Sender<Result<EvalOutcome, String>>,
+    },
+    Exec { call: TransitionCall, reply: Sender<Result<String, String>> },
+    Hush(f64),
+    Panic,
+    Query { reply: Sender<Snapshot> },
+}
+
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub active: Option<String>,
+    pub beat: f64,
+}
+
+const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// エディタ（Tauri の WebView、または開発時の Vite）以外のブラウザページからの接続を拒否する
+fn origin_allowed(origin: Option<&str>) -> bool {
+    match origin {
+        None => true,
+        Some(o) => {
+            o == "tauri://localhost"
+                || o == "http://tauri.localhost"
+                || o == "https://tauri.localhost"
+                || o.starts_with("http://localhost:")
+                || o.starts_with("http://127.0.0.1:")
+        }
+    }
+}
+
+pub fn spawn(port: u16, cmd_tx: Sender<AudioCmd>, ev_rx: Receiver<EngineEvent>, log: impl Fn(&str) + Send + 'static) -> anyhow::Result<()> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| anyhow::anyhow!("cannot listen on 127.0.0.1:{}: {}", port, e))?;
+    listener.set_nonblocking(true)?;
+    log(&format!("stater: lcp server listening on ws://127.0.0.1:{}/lcp", port));
+    std::thread::spawn(move || {
+        let mut server = Server::new(cmd_tx);
+        let mut client: Option<WebSocket<TcpStream>> = None;
+        loop {
+            let mut busy = false;
+
+            match listener.accept() {
+                Ok((stream, addr)) => {
+                    busy = true;
+                    match accept(stream) {
+                        Ok(ws) => {
+                            if let Some(mut old) = client.take() {
+                                let _ = old.close(None);
+                                let _ = old.flush();
+                            }
+                            log(&format!("stater: editor connected ({})", addr));
+                            client = Some(ws);
+                        }
+                        Err(e) => log(&format!("stater: rejected connection from {}: {}", addr, e)),
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => log(&format!("stater: accept error: {}", e)),
+            }
+
+            // エンジンからの通知
+            let mut out: Vec<Value> = Vec::new();
+            while let Ok(ev) = ev_rx.try_recv() {
+                busy = true;
+                out.extend(server.on_engine_event(ev));
+            }
+
+            if let Some(ws) = client.as_mut() {
+                let mut drop_client = false;
+                match ws.read() {
+                    Ok(Message::Text(t)) => {
+                        busy = true;
+                        out.extend(server.handle(t.as_str()));
+                    }
+                    Ok(Message::Close(_)) => drop_client = true,
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(tungstenite::Error::ConnectionClosed) | Err(tungstenite::Error::AlreadyClosed) => drop_client = true,
+                    Err(e) => {
+                        log(&format!("stater: connection error: {}", e));
+                        drop_client = true;
+                    }
+                }
+                for msg in out.drain(..) {
+                    if ws.send(Message::text(msg.to_string())).is_err() {
+                        drop_client = true;
+                        break;
+                    }
+                }
+                if drop_client {
+                    log("stater: editor disconnected");
+                    client = None;
+                }
+            }
+
+            if !busy {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    });
+    Ok(())
+}
+
+fn accept(stream: TcpStream) -> anyhow::Result<WebSocket<TcpStream>> {
+    stream.set_nonblocking(false)?;
+    stream.set_nodelay(true)?;
+    // ハンドシェイクを送ってこない接続で、サーバー全体が止まらないようにする
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let check = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+        let origin = req.headers().get("origin").and_then(|o| o.to_str().ok());
+        if origin_allowed(origin) {
+            Ok(resp)
+        } else {
+            let mut r = ErrorResponse::new(Some("origin not allowed".into()));
+            *r.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+            Err(r)
+        }
+    };
+    let ws = tungstenite::accept_hdr(stream, check).map_err(|e| anyhow::anyhow!("{}", e))?;
+    // 以後の読み取りは短いタイムアウトでポーリングする
+    ws.get_ref().set_read_timeout(Some(Duration::from_millis(5)))?;
+    Ok(ws)
+}
+
+struct PendingEval {
+    eval_id: String,
+    block_ids: Vec<String>,
+}
+
+struct Server {
+    cmd_tx: Sender<AudioCmd>,
+    session: Session,
+    session_id: String,
+    started: Instant,
+    /// 最後に受け取った文書の解析結果
+    analysis: Analysis,
+    doc_version: u64,
+    next_ticket: u64,
+    pending: HashMap<u64, PendingEval>,
+    /// 最後の評価が失敗したブロック
+    failed: HashSet<String>,
+    active: Option<String>,
+}
+
+impl Server {
+    fn new(cmd_tx: Sender<AudioCmd>) -> Self {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        Server {
+            cmd_tx,
+            session: Session::new(),
+            session_id: format!("s-{:x}", (nanos as u64) ^ std::process::id() as u64),
+            started: Instant::now(),
+            analysis: Analysis::default(),
+            doc_version: 0,
+            next_ticket: 1,
+            pending: HashMap::new(),
+            failed: HashSet::new(),
+            active: None,
+        }
+    }
+
+    fn handle(&mut self, text: &str) -> Vec<Value> {
+        match lcp::parse_incoming(text) {
+            Incoming::Message(m) => self.handle_message(m),
+            Incoming::Unknown { type_name, id: Some(id) } => {
+                vec![lcp::err(id, code::UNKNOWN_TYPE, format!("unknown message type '{}'", type_name), json!({}))]
+            }
+            Incoming::Unknown { .. } => vec![],
+            Incoming::Invalid { id: Some(id), message } => vec![lcp::err(id, code::BAD_REQUEST, message, json!({}))],
+            Incoming::Invalid { id: None, .. } | Incoming::Malformed(_) => vec![],
+        }
+    }
+
+    fn handle_message(&mut self, m: ClientMessage) -> Vec<Value> {
+        match m {
+            ClientMessage::Hello { id, protocol, position_encodings, .. } => {
+                if !lcp::protocol_compatible(&protocol) {
+                    return vec![lcp::err(id, code::PROTOCOL_MISMATCH, format!("engine speaks {}, editor speaks {}", lcp::PROTOCOL, protocol), json!({}))];
+                }
+                if !position_encodings.is_empty() && !position_encodings.iter().any(|e| e == "utf-8") {
+                    return vec![lcp::err(id, code::PROTOCOL_MISMATCH, "this engine only supports the utf-8 position encoding", json!({}))];
+                }
+                let mut out = vec![lcp::ok(
+                    id,
+                    json!({
+                        "protocol": lcp::PROTOCOL,
+                        "engine": { "name": "stater", "version": env!("CARGO_PKG_VERSION"), "language": "stater", "fileExtensions": [".stater"] },
+                        "positionEncoding": "utf-8",
+                        "capabilities": {
+                            "analyze": true, "blocks": true, "controls": false, "controlFeedback": false,
+                            "meters": [], "highlights": false, "completion": false, "hover": false, "inlineValues": false,
+                            // 反映のタイミングは言語の規則で決まる（再生中のステートの構造変更はループの終わり、on 節は小節頭）
+                            "quantize": [],
+                            "commands": true, "mute": false
+                        },
+                        "session": { "id": self.session_id }
+                    }),
+                )];
+                out.push(self.block_state_notification());
+                out
+            }
+            ClientMessage::DocAnalyze { id, doc_version, text, .. } => {
+                self.set_doc(doc_version, &text);
+                vec![lcp::ok(
+                    id,
+                    json!({
+                        "docVersion": doc_version,
+                        "blocks": self.blocks_json(),
+                        "controls": [],
+                        "meters": [],
+                        "diagnostics": self.parse_diagnostics(doc_version),
+                    }),
+                )]
+            }
+            ClientMessage::Eval { id, doc_version, text, target, path, .. } => self.eval(id, doc_version, &text, target, path),
+            ClientMessage::CommandExec { id, text } => {
+                let call = match parse_command(text.trim()) {
+                    Ok(c) => c,
+                    Err(e) => return vec![lcp::err(id, code::COMMAND_FAILED, e.message, json!({}))],
+                };
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                let _ = self.cmd_tx.send(AudioCmd::Exec { call, reply: tx });
+                match rx.recv_timeout(REPLY_TIMEOUT) {
+                    Ok(Ok(msg)) => vec![lcp::ok(id, json!({ "message": msg }))],
+                    Ok(Err(msg)) => vec![lcp::err(id, code::COMMAND_FAILED, msg, json!({}))],
+                    Err(_) => vec![lcp::err(id, code::INTERNAL, "audio thread did not respond", json!({}))],
+                }
+            }
+            ClientMessage::TransportHush { id, fade } => {
+                let _ = self.cmd_tx.send(AudioCmd::Hush(fade.unwrap_or(0.05)));
+                vec![lcp::ok(id, json!({}))]
+            }
+            ClientMessage::TransportPanic { id } => {
+                let _ = self.cmd_tx.send(AudioCmd::Panic);
+                vec![lcp::ok(id, json!({}))]
+            }
+            ClientMessage::EngineState { id } => {
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                let _ = self.cmd_tx.send(AudioCmd::Query { reply: tx });
+                let snap = rx.recv_timeout(REPLY_TIMEOUT).ok();
+                let blocks: Vec<Value> = self
+                    .analysis
+                    .blocks
+                    .iter()
+                    .map(|b| json!({ "id": b.id, "state": self.block_state(b) }))
+                    .collect();
+                vec![lcp::ok(
+                    id,
+                    json!({
+                        "blocks": blocks,
+                        "transport": {
+                            "playing": snap.as_ref().map(|s| s.active.is_some()).unwrap_or(false),
+                            "beat": snap.as_ref().map(|s| s.beat).unwrap_or(0.0),
+                            "state": snap.and_then(|s| s.active),
+                        }
+                    }),
+                )]
+            }
+            ClientMessage::Ping { id, .. } => vec![lcp::ok(id, json!({ "engineTime": self.started.elapsed().as_secs_f64() }))],
+            // コントロールは L2。受け取っても何もしない（通知なので応答もしない）
+            ClientMessage::ControlSet { .. } => vec![],
+        }
+    }
+
+    fn set_doc(&mut self, doc_version: u64, text: &str) {
+        self.analysis = session::analyze(text);
+        self.doc_version = doc_version;
+    }
+
+    fn eval(&mut self, id: u64, doc_version: u64, text: &str, target: EvalTarget, path: Option<String>) -> Vec<Value> {
+        self.set_doc(doc_version, text);
+
+        let targets: Vec<String> = match target {
+            EvalTarget::All { .. } => self.analysis.blocks.iter().map(|b| b.id.clone()).collect(),
+            EvalTarget::Blocks { blocks } => {
+                if let Some(missing) = blocks.iter().find(|b| self.analysis.block(b).is_none()) {
+                    return vec![lcp::err(id, code::UNKNOWN_BLOCK, format!("unknown block '{}'", missing), json!({ "docVersion": doc_version }))];
+                }
+                blocks
+            }
+            EvalTarget::Range { range } => self.analysis.blocks_in_range(range.from, range.to),
+        };
+        if targets.is_empty() {
+            return vec![lcp::err(id, code::EVAL_FAILED, "no block to evaluate here", json!({ "docVersion": doc_version, "diagnostics": [] }))];
+        }
+
+        let prepared = match self.session.prepare(&self.analysis, &targets) {
+            Ok(p) => p,
+            Err(diags) => {
+                for d in &diags {
+                    if let Some(b) = &d.block_id {
+                        self.failed.insert(b.clone());
+                    }
+                }
+                let diagnostics: Vec<Diagnostic> = diags.iter().map(|d| to_lcp_diag(d, doc_version, DiagSource::Parse)).collect();
+                let n = targets.iter().filter(|t| self.failed.contains(*t)).count();
+                return vec![
+                    lcp::err(id, code::PARSE_ERROR, format!("{} block(s) have syntax errors; nothing was applied", n), json!({ "docVersion": doc_version, "diagnostics": diagnostics })),
+                    self.block_state_notification(),
+                ];
+            }
+        };
+
+        let ticket = self.next_ticket;
+        self.next_ticket += 1;
+        let base_dir = path.as_deref().and_then(|p| std::path::Path::new(p).parent()).map(|p| p.to_path_buf());
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let _ = self.cmd_tx.send(AudioCmd::Eval {
+            program: prepared.program,
+            ticket,
+            start_candidates: prepared.start_candidates,
+            base_dir,
+            reply: tx,
+        });
+        let outcome = match rx.recv_timeout(REPLY_TIMEOUT) {
+            Ok(r) => r,
+            Err(_) => return vec![lcp::err(id, code::INTERNAL, "audio thread did not respond", json!({ "docVersion": doc_version }))],
+        };
+
+        match outcome {
+            Err(message) => {
+                let block = Session::attribute_error(&self.analysis, &message, &targets);
+                let range = block
+                    .and_then(|b| self.analysis.header_range(text, &b.id))
+                    .map(|(from, to)| Range { from, to })
+                    .unwrap_or(Range { from: 0, to: 0 });
+                let block_id = block.map(|b| b.id.clone());
+                for t in &targets {
+                    self.failed.insert(t.clone());
+                }
+                let diag = Diagnostic {
+                    severity: Severity::Error,
+                    range,
+                    doc_version: Some(doc_version),
+                    message: message.clone(),
+                    code: None,
+                    source: DiagSource::Eval,
+                    block_id,
+                };
+                vec![
+                    lcp::err(id, code::EVAL_FAILED, message, json!({ "docVersion": doc_version, "diagnostics": [diag] })),
+                    self.block_state_notification(),
+                ]
+            }
+            Ok(outcome) => {
+                self.session.commit(prepared.commits);
+                for t in &targets {
+                    self.failed.remove(t);
+                }
+                let eval_id = format!("e-{:04}", ticket);
+                let scheduled: Vec<Value> = targets.iter().map(|b| json!({ "blockId": b, "atBeat": outcome.at_beat })).collect();
+                let mut out = vec![lcp::ok(
+                    id,
+                    json!({
+                        "docVersion": doc_version,
+                        "evalId": eval_id,
+                        "scheduled": scheduled,
+                        "diagnostics": [],
+                        "controls": [],
+                    }),
+                )];
+                if let Some(s) = &outcome.started {
+                    self.active = Some(s.clone());
+                    out.push(log_msg("info", format!("started state '{}'", s)));
+                }
+                if outcome.applied_now {
+                    out.push(json!({ "type": "eval/applied", "evalId": eval_id, "blockIds": targets, "atBeat": outcome.at_beat }));
+                } else {
+                    self.pending.insert(ticket, PendingEval { eval_id, block_ids: targets });
+                }
+                out.push(self.block_state_notification());
+                out
+            }
+        }
+    }
+
+    fn on_engine_event(&mut self, ev: EngineEvent) -> Vec<Value> {
+        match ev {
+            EngineEvent::Applied { ticket, at_beat } => {
+                let Some(p) = self.pending.remove(&ticket) else { return vec![] };
+                vec![
+                    json!({ "type": "eval/applied", "evalId": p.eval_id, "blockIds": p.block_ids, "atBeat": at_beat }),
+                    self.block_state_notification(),
+                ]
+            }
+            EngineEvent::ActiveChanged { state, .. } => {
+                if self.active == state {
+                    return vec![];
+                }
+                self.active = state.clone();
+                if state.is_none() {
+                    // 停止したので、ループ境界を待っていた変更は反映されない（定義としては確定済み）
+                    self.pending.clear();
+                }
+                let msg = match &state {
+                    Some(s) => format!("state → '{}'", s),
+                    None => "stopped".to_string(),
+                };
+                vec![log_msg("info", msg), self.block_state_notification()]
+            }
+        }
+    }
+
+    fn block_state(&self, b: &session::Block) -> BlockState {
+        if self.failed.contains(&b.id) {
+            return BlockState::Error;
+        }
+        if self.pending.values().any(|p| p.block_ids.contains(&b.id)) {
+            return BlockState::Pending;
+        }
+        match b.kind {
+            ItemKind::State => {
+                if b.name.is_some() && b.name == self.active {
+                    BlockState::Live
+                } else {
+                    BlockState::Idle
+                }
+            }
+            _ => {
+                if self.session.is_committed(&b.id) {
+                    BlockState::Live
+                } else {
+                    BlockState::Idle
+                }
+            }
+        }
+    }
+
+    fn blocks_json(&self) -> Vec<lcp::Block> {
+        self.analysis
+            .blocks
+            .iter()
+            .map(|b| lcp::Block {
+                id: b.id.clone(),
+                name: b.name.clone(),
+                range: Range { from: b.start, to: b.end },
+                kind: match b.role() {
+                    session::BlockRole::Player => BlockKind::Player,
+                    session::BlockRole::Definition => BlockKind::Definition,
+                    session::BlockRole::Setup => BlockKind::Setup,
+                },
+                state: self.block_state(b),
+            })
+            .collect()
+    }
+
+    /// 拡張（protocol.md §6.4）：ブロックの状態が変わったときの通知
+    fn block_state_notification(&self) -> Value {
+        let blocks: Vec<Value> = self.analysis.blocks.iter().map(|b| json!({ "id": b.id, "state": self.block_state(b) })).collect();
+        json!({ "type": "block/state", "docVersion": self.doc_version, "blocks": blocks })
+    }
+
+    fn parse_diagnostics(&self, doc_version: u64) -> Vec<Diagnostic> {
+        self.analysis.diagnostics.iter().map(|d| to_lcp_diag(d, doc_version, DiagSource::Parse)).collect()
+    }
+}
+
+fn to_lcp_diag(d: &session::Diag, doc_version: u64, source: DiagSource) -> Diagnostic {
+    Diagnostic {
+        severity: match d.severity {
+            session::Severity::Error => Severity::Error,
+            session::Severity::Warning => Severity::Warning,
+        },
+        range: Range { from: d.start, to: d.end },
+        doc_version: Some(doc_version),
+        message: d.message.clone(),
+        code: None,
+        source,
+        block_id: d.block_id.clone(),
+    }
+}
+
+fn log_msg(level: &str, message: String) -> Value {
+    json!({ "type": "log", "level": level, "message": message, "range": null, "docVersion": null })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origins() {
+        assert!(origin_allowed(None));
+        assert!(origin_allowed(Some("tauri://localhost")));
+        assert!(origin_allowed(Some("http://localhost:1420")));
+        assert!(!origin_allowed(Some("https://example.com")));
+        assert!(!origin_allowed(Some("http://localhost.evil.com")));
+    }
+}

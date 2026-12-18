@@ -11,10 +11,14 @@
     <div id="app">
       <div id="editor"></div>
       <div id="console" aria-live="polite"></div>
+      <div id="cmdline">
+        <span class="prompt">›</span>
+        <input id="cmd" type="text" spellcheck="false" autocomplete="off" placeholder="⌘L  ライブコマンド（例: fadeto(build, 8bars) / goto(drop, bar)）" />
+      </div>
       <div id="statusbar">
         <span id="status-engine">engine: loading…</span>
         <span id="status-file"></span>
-        <span id="status-hint">⌘↵ eval · ⌘. hush · ⌘S save · ⌘O open</span>
+        <span id="status-hint">⌘↵ block · ⌘⇧↵ all · ⌘L command · ⌘. hush · ⌘S save · ⌘O open</span>
       </div>
     </div>
   </body>

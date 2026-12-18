@@ -12,7 +12,7 @@ $: s("x").gain(foo /*@knob 0 1*/)
 `;
 const changes = [];
 const view = createEditor({
-  parent: document.getElementById("editor"), doc: DOC, keys: [], onChange: () => {},
+  parent: document.getElementById("editor"), doc: DOC, keys: [], onUpdate: () => {},
   extra: [knobExtension({ onChange: (id, v) => changes.push([id, v]), resetValue: (id) => (id === "k0" ? 0.6 : null) })],
 });
 window.view = view;

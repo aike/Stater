@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/stater-core", "crates/stater", "editor/src-tauri"]
+members = ["crates/lcp", "crates/stater-core", "crates/stater", "editor/src-tauri"]
 # ルートでの `cargo run` / `cargo build` は従来どおり stater エンジンを対象にする
-default-members = ["crates/stater-core", "crates/stater"]
+default-members = ["crates/lcp", "crates/stater-core", "crates/stater"]
 
 [workspace.package]
 version = "0.1.0"

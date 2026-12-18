@@ -29,26 +29,51 @@ cargo run --release -- examples/demo.stater
 cargo run --release -- examples/demo.stater --no-status
 ```
 
+## エディタで演奏する
+
+```
+./run.sh                       # examples/demo.stater を開く
+./run.sh path/to/file.stater
+```
+
+専用エディタ lceditor が起動し、エディタがエンジン（`stater --serve`）を別プロセスとして起動する。
+両者は [`docs/protocol.md`](./docs/protocol.md) の WebSocket プロトコル（lcp）でつながる。
+起動直後は何も鳴らない。`⌘↵` でカーソルのブロック（`state` / `fn` / `bus` / `let` など）を、
+`⌘⇧↵` で文書全体を評価すると、`entry` のステートから鳴り始める。
+
+| キー | 動作 |
+|---|---|
+| `⌘↵` | カーソル（または選択範囲）のブロックを評価 |
+| `⇧↵` | カーソル行に重なるブロックを評価 |
+| `⌘⇧↵` | 文書全体を評価 |
+| `⌘L` | ライブコマンド欄へ（`fadeto(build, 8bars)` など。`↑` `↓` で履歴、`Esc` で戻る） |
+| `⌘.` / `⌘⇧.` | 停止（hush） / 残響も含めて即時停止（panic） |
+
+構文エラーは入力中に波線で示される。左端の帯はブロックの状態（緑：反映済み、黄の点滅：ループの終わりで反映待ち、
+赤：エラー、縞：評価後に変更あり）を表す。
+
 ## プロジェクト構成
 
 このリポジトリは、言語・サウンドエンジン・エディタをまとめた Cargo workspace である。
 
 ```
+crates/lcp/           エディタ⇔エンジンのプロトコル（lcp）のメッセージ型。言語に依存しない
 crates/stater-core/   言語＋DSP＋ランタイム（ライブラリ。入出力を持たない）
-  src/lang/           lexer.rs, parser.rs, ast.rs
+  src/lang/           lexer.rs, parser.rs, ast.rs, outline.rs（トップレベル項目の切り出し）
+  src/session.rs      エディタ連携の文書モデル（ブロック単位の解析・部分評価）
   src/dsp/            ユニットジェネレーター群と graph.rs（Pipeline AST → ノードチェーン）
   src/pattern.rs      seq / euclidean / choice / prob のパターンエンジン
   src/transport.rs    ステートインスタンスごとのテンポ／小節／ループの時計
   src/runtime/        Engine 本体（ステート、on 節、遷移、ホットリロードの差分適用）
-crates/stater/        `stater` バイナリ（CLI、cpal によるオーディオ出力、notify によるファイル監視、ステータス行）
+crates/stater/        `stater` バイナリ（CLI、cpal によるオーディオ出力、notify によるファイル監視、ステータス行、`--serve` の lcp サーバー）
 editor/               専用ライブコーディングエディタ lceditor（Tauri + TypeScript）
 docs/language.md      言語仕様書
-docs/protocol.md      エディタ⇔エンジンのプロトコル（ドラフト、未実装）
+docs/protocol.md      エディタ⇔エンジンのプロトコル（L1 とライブコマンドを実装済み）
 docs/editor.md        エディタの仕様
 examples/             .stater のサンプル
 ```
 
-ルートでの `cargo build` / `cargo run` はエンジンだけが対象。エディタは `editor/` で `npm run tauri dev` を実行する（`editor/README.md` を参照）。
+ルートでの `cargo build` / `cargo run` はエンジンだけが対象。エディタは `./run.sh`、または `editor/` で `npm run tauri dev` を実行する（`editor/README.md` を参照）。
 
 ## 仕様書に対する既知の簡略化点（v1）
 

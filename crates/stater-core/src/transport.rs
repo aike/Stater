@@ -68,6 +68,16 @@ impl Transport {
         (((self.elapsed_samples as f64) / self.beat_len_samples) as u64 % 4) as u32
     }
 
+    /// 次の小節頭までのサンプル数
+    pub fn samples_to_next_bar(&self) -> f64 {
+        (self.next_bar_boundary - self.elapsed_samples as f64).max(0.0)
+    }
+
+    /// 次のループ境界までのサンプル数
+    pub fn samples_to_next_loop(&self) -> f64 {
+        (self.next_loop_boundary - self.elapsed_samples as f64).max(0.0)
+    }
+
     pub fn elapsed_seconds(&self) -> f64 {
         self.elapsed_samples as f64 / self.sample_rate
     }

@@ -53,11 +53,78 @@ body {
   transition: background 0.2s;
 }
 
-/* エラー行 */
-.lc-error-line {
-  background: rgba(224, 108, 117, 0.15);
-  text-decoration: underline wavy var(--error);
-  text-decoration-skip-ink: none;
+/* 反映（eval/applied）のフラッシュ */
+.lc-applied {
+  background: rgba(152, 195, 121, 0.3);
+}
+
+/* ブロックのガター（protocol.md §6.1） */
+.lc-block-gutter {
+  width: 5px;
+}
+.lc-block-gutter .cm-gutterElement {
+  padding: 0;
+}
+.lc-bm {
+  width: 3px;
+  height: 100%;
+  margin-left: 1px;
+}
+.lc-bm-idle {
+  background: #3a3f4b;
+}
+.lc-bm-live {
+  background: #98c379;
+}
+.lc-bm-muted {
+  background: #5c6370;
+}
+.lc-bm-error {
+  background: var(--error);
+}
+.lc-bm-pending {
+  background: #e5c07b;
+  animation: lc-blink 0.6s ease-in-out infinite alternate;
+}
+@keyframes lc-blink {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.25;
+  }
+}
+/* 評価後に編集されたブロック：縞模様 */
+.lc-bm-modified {
+  background-image: repeating-linear-gradient(180deg, transparent 0 3px, var(--bg) 3px 6px);
+}
+
+/* 1 行実行フィールド */
+#cmdline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--panel);
+  border-top: 1px solid #2c313a;
+  padding: 3px 10px;
+  font: 13px/1.5 "SF Mono", Menlo, monospace;
+}
+#cmdline .prompt {
+  color: var(--accent);
+}
+#cmd {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--fg);
+  font: inherit;
+}
+#cmd::placeholder {
+  color: var(--muted);
+}
+#cmd.failed {
+  color: var(--error);
 }
 
 #console {

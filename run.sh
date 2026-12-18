@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# エンジン（stater）とエディタ（lceditor）をまとめて起動する。
+# エディタ（lceditor）を起動する。エンジン（stater）はエディタが別プロセスとして起動する。
 #   ./run.sh                     examples/demo.stater を開く
 #   ./run.sh path/to/file.stater 指定したファイルを開く
-# エディタのウィンドウを閉じるか Ctrl+C で、両方とも終了する。
+# エディタを閉じると、エンジンも終了する。
+# 別に起動したエンジン（stater --serve）につなぐ場合は LCEDITOR_ENGINE=none ./run.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -17,26 +18,12 @@ if [ ! -f "$FILE" ]; then
 fi
 FILE="$(cd "$(dirname "$FILE")" && pwd)/$(basename "$FILE")"
 
-# エンジンを先にビルドしておく（ビルド出力とエディタのログが混ざらないように）
+# エディタが起動するエンジンを、最適化ありでビルドしておく
 cargo build --release -p stater
 
 if [ ! -d editor/node_modules ]; then
   (cd editor && npm install)
 fi
-
-ENGINE_PID=""
-cleanup() {
-  if [ -n "$ENGINE_PID" ] && kill -0 "$ENGINE_PID" 2>/dev/null; then
-    kill "$ENGINE_PID" 2>/dev/null || true
-    wait "$ENGINE_PID" 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT INT TERM
-
-# ステータス行はエディタのログと混ざるので出さない。エンジンのエラーはこのターミナルに出る
-"$ROOT/target/release/stater" --no-status "$FILE" &
-ENGINE_PID=$!
-echo "run.sh: engine started (pid $ENGINE_PID): $FILE"
 
 cd editor
 LCEDITOR_OPEN="$FILE" npm run tauri dev

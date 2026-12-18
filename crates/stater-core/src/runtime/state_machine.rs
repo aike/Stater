@@ -37,6 +37,39 @@ pub enum LaneRuntime {
     Triggered(TriggeredLaneState),
 }
 
+/// エンジンからホストへの通知。オーディオスレッドで積まれ、ホストが `drain_events` で取り出す。
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    /// `apply_eval` で予約された変更が、実際に音に反映された
+    Applied { ticket: u64, at_beat: f64 },
+    /// 再生中のステートが変わった（None は停止）
+    ActiveChanged { state: Option<String>, at_beat: f64 },
+}
+
+/// `apply_eval` の結果
+#[derive(Debug, Clone)]
+pub struct EvalOutcome {
+    /// true なら即時に反映済み。false なら `at_beat` で反映予定（反映時に `EngineEvent::Applied`）
+    pub applied_now: bool,
+    pub at_beat: f64,
+    /// 停止中だったため、このステートから再生を始めた
+    pub started: Option<String>,
+}
+
+/// `apply_reload` が再生中のステートに対して保留した変更
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReloadEffect {
+    /// レーン構造の変更をループ境界まで保留した
+    pub lane_pending: bool,
+    /// on 節の変更を小節頭まで保留した
+    pub control_pending: bool,
+}
+
+struct HushFade {
+    elapsed: u64,
+    total: u64,
+}
+
 pub struct StateInstance {
     pub state_name: String,
     pub tempo: f64,
@@ -46,6 +79,10 @@ pub struct StateInstance {
     pub on_clauses: Vec<OnClause>,
     pub pending_lane_update: Option<StateDecl>,
     pub pending_control_update: Option<Vec<OnClause>>,
+    /// 定義（fn / let）の変更に追従するため、次のループ境界で全レーンを作り直す
+    pub force_rebuild: bool,
+    pub pending_lane_tickets: Vec<u64>,
+    pub pending_control_tickets: Vec<u64>,
     pub tail_only: bool,
 }
 
@@ -89,6 +126,13 @@ pub struct Engine {
     pending_transition: Option<TransitionCall>,
 
     rng: SmallRng,
+
+    /// エンジン起動からの通算拍（全ステート共通の時計）
+    beat_clock: f64,
+    events: Vec<EngineEvent>,
+    hush_fade: Option<HushFade>,
+    /// 定義の変更検出用（let の内容）
+    lets_fingerprint: String,
 }
 
 fn eval_condition(expr: &Expr, loop_count: u64, bar: u32, elapsed: f64, rng: &mut SmallRng) -> f64 {
@@ -213,13 +257,18 @@ fn rebuild_instance_lanes(
     globals: &Env,
 ) -> Result<(), String> {
     let tempo = new_decl.tempo.unwrap_or(inst.tempo);
+    let force = std::mem::take(&mut inst.force_rebuild);
     let mut old_lanes = std::mem::take(&mut inst.lanes);
     let mut new_lanes = Vec::with_capacity(new_decl.lanes.len());
 
     for lane_decl in &new_decl.lanes {
-        let pos = old_lanes
-            .iter()
-            .position(|(ld, _)| ld.name == lane_decl.name && format!("{:?}", ld) == format!("{:?}", lane_decl));
+        let pos = if force {
+            None
+        } else {
+            old_lanes
+                .iter()
+                .position(|(ld, _)| ld.name == lane_decl.name && format!("{:?}", ld) == format!("{:?}", lane_decl))
+        };
         if let Some(idx) = pos {
             let (_, runtime) = old_lanes.remove(idx);
             new_lanes.push((lane_decl.clone(), runtime));
@@ -327,6 +376,31 @@ fn process_instance(
 }
 
 impl Engine {
+    /// 何も再生していない状態で作る（エディタから評価されるのを待つ）。
+    pub fn new_idle(base_dir: PathBuf, sample_rate: f64) -> Engine {
+        Engine {
+            sample_rate,
+            tempo_default: 120.0,
+            base_dir,
+            entry: None,
+            state_defs: HashMap::new(),
+            fn_defs: HashMap::new(),
+            bus_defs: HashMap::new(),
+            bus_index: HashMap::new(),
+            bus_runtimes: vec![],
+            globals: HashMap::new(),
+            sample_cache: HashMap::new(),
+            active: None,
+            crossfade: None,
+            pending_transition: None,
+            rng: SmallRng::from_entropy(),
+            beat_clock: 0.0,
+            events: Vec::new(),
+            hush_fade: None,
+            lets_fingerprint: String::new(),
+        }
+    }
+
     pub fn new(program: &Program, base_dir: PathBuf, sample_rate: f64) -> Result<Engine, String> {
         let mut engine = Engine {
             sample_rate,
@@ -344,6 +418,10 @@ impl Engine {
             crossfade: None,
             pending_transition: None,
             rng: SmallRng::from_entropy(),
+            beat_clock: 0.0,
+            events: Vec::new(),
+            hush_fade: None,
+            lets_fingerprint: String::new(),
         };
         engine.apply_reload(program)?;
         let entry_name = engine.entry.clone().or_else(|| program.states.first().map(|s| s.name.clone()));
@@ -390,6 +468,9 @@ impl Engine {
             on_clauses: decl.on_clauses.clone(),
             pending_lane_update: None,
             pending_control_update: None,
+            force_rebuild: false,
+            pending_lane_tickets: Vec::new(),
+            pending_control_tickets: Vec::new(),
             tail_only: false,
         })
     }
@@ -451,12 +532,24 @@ impl Engine {
     /// the reload atomically on any error), then merges definitions in,
     /// queuing structural changes to the currently active state for its next
     /// loop boundary.
-    pub fn apply_reload(&mut self, program: &Program) -> Result<(), String> {
+    pub fn apply_reload(&mut self, program: &Program) -> Result<ReloadEffect, String> {
         let new_cache = self.validate_program(program)?;
         self.sample_cache = new_cache;
+        let mut effect = ReloadEffect::default();
 
+        let mut defs_changed = false;
         for f in &program.fns {
+            let changed = match self.fn_defs.get(&f.name) {
+                Some(old) => format!("{:?}", old) != format!("{:?}", f),
+                None => true,
+            };
+            defs_changed |= changed;
             self.fn_defs.insert(f.name.clone(), f.clone());
+        }
+        let lets_fp = format!("{:?}/{}", program.lets, program.tempo);
+        if lets_fp != self.lets_fingerprint {
+            defs_changed |= !self.lets_fingerprint.is_empty();
+            self.lets_fingerprint = lets_fp;
         }
 
         for bus in &program.buses {
@@ -494,31 +587,186 @@ impl Engine {
         }
 
         for state in &program.states {
-            let changed = match self.state_defs.get(&state.name) {
-                Some(old) => format!("{:?}", old) != format!("{:?}", state),
-                None => true,
-            };
+            let old = self.state_defs.get(&state.name).cloned();
             self.state_defs.insert(state.name.clone(), state.clone());
-            if changed {
-                if let Some(active) = &mut self.active {
-                    if active.state_name == state.name {
-                        active.pending_lane_update = Some(state.clone());
-                        active.pending_control_update = Some(state.on_clauses.clone());
-                    }
-                }
+            let Some(active) = &mut self.active else { continue };
+            if active.state_name != state.name {
+                continue;
+            }
+            let (structural, on_changed) = match &old {
+                Some(old) => (
+                    format!("{:?}/{:?}/{}", old.lanes, old.tempo, old.loop_bars)
+                        != format!("{:?}/{:?}/{}", state.lanes, state.tempo, state.loop_bars),
+                    format!("{:?}", old.on_clauses) != format!("{:?}", state.on_clauses),
+                ),
+                None => (true, true),
+            };
+            if structural {
+                active.pending_lane_update = Some(state.clone());
+                effect.lane_pending = true;
+            }
+            if on_changed {
+                active.pending_control_update = Some(state.on_clauses.clone());
+                effect.control_pending = true;
             }
         }
 
+        // fn / let が変わったら、再生中のステートの連続レーンを次のループ境界で作り直す
+        // （トリガーレーンのボイスは発音のたびに作られるので、すぐに新しい定義を使う）
+        if defs_changed {
+            if let Some(active) = &mut self.active {
+                if active.pending_lane_update.is_none() {
+                    if let Some(decl) = self.state_defs.get(&active.state_name) {
+                        active.pending_lane_update = Some(decl.clone());
+                    }
+                }
+                active.force_rebuild = true;
+                effect.lane_pending = true;
+            }
+        }
 
-        Ok(())
+        Ok(effect)
+    }
+
+    pub fn set_base_dir(&mut self, base_dir: PathBuf) {
+        self.base_dir = base_dir;
+    }
+
+    /// 通算拍（全ステート共通の時計）
+    pub fn beat(&self) -> f64 {
+        self.beat_clock
+    }
+
+    /// 定義済みのステート名
+    pub fn has_state(&self, name: &str) -> bool {
+        self.state_defs.contains_key(name)
+    }
+
+    /// エディタからの評価。検証に失敗したら何も変えずにエラーを返す（atomic）。
+    /// 停止中なら、`entry`（未定義なら `start_candidates` の先頭）のステートから再生を始める。
+    pub fn apply_eval(&mut self, program: &Program, ticket: u64, start_candidates: &[String]) -> Result<EvalOutcome, String> {
+        let effect = self.apply_reload(program)?;
+        if program.entry.is_some() {
+            self.entry = program.entry.clone();
+        }
+
+        if self.active.is_none() {
+            let name = self
+                .entry
+                .clone()
+                .filter(|e| self.state_defs.contains_key(e))
+                .or_else(|| start_candidates.iter().find(|n| self.state_defs.contains_key(*n)).cloned());
+            if let Some(name) = name {
+                let decl = self.state_defs.get(&name).cloned().expect("checked above");
+                let inst = self.instantiate_state(&decl)?;
+                self.hush_fade = None;
+                self.active = Some(inst);
+                self.events.push(EngineEvent::ActiveChanged { state: Some(name.clone()), at_beat: self.beat_clock });
+                return Ok(EvalOutcome { applied_now: true, at_beat: self.beat_clock, started: Some(name) });
+            }
+            return Ok(EvalOutcome { applied_now: true, at_beat: self.beat_clock, started: None });
+        }
+
+        let active = self.active.as_mut().expect("checked above");
+        let beat_len = active.transport.beat_len_samples.max(1.0);
+        if effect.lane_pending {
+            active.pending_lane_tickets.push(ticket);
+            let at = self.beat_clock + active.transport.samples_to_next_loop() / beat_len;
+            Ok(EvalOutcome { applied_now: false, at_beat: at, started: None })
+        } else if effect.control_pending {
+            active.pending_control_tickets.push(ticket);
+            let at = self.beat_clock + active.transport.samples_to_next_bar() / beat_len;
+            Ok(EvalOutcome { applied_now: false, at_beat: at, started: None })
+        } else {
+            Ok(EvalOutcome { applied_now: true, at_beat: self.beat_clock, started: None })
+        }
+    }
+
+    /// ライブコマンド（`goto` / `fadeto`）を実行する。成功時は説明文を返す。
+    pub fn exec_command(&mut self, call: TransitionCall) -> Result<String, String> {
+        let (target, when) = match &call {
+            TransitionCall::Goto { state, timing } => (
+                state.clone(),
+                match timing {
+                    Timing::Immediate => "now",
+                    Timing::Bar => "at next bar",
+                    Timing::LoopEnd => "at loop end",
+                },
+            ),
+            TransitionCall::Fadeto { state, .. } => (state.clone(), "from next bar"),
+        };
+        if !self.state_defs.contains_key(&target) {
+            return Err(format!("unknown state '{}'", target));
+        }
+        if self.active.is_none() {
+            let decl = self.state_defs.get(&target).cloned().expect("checked above");
+            let inst = self.instantiate_state(&decl)?;
+            self.hush_fade = None;
+            self.active = Some(inst);
+            self.events.push(EngineEvent::ActiveChanged { state: Some(target.clone()), at_beat: self.beat_clock });
+            return Ok(format!("started '{}'", target));
+        }
+        let verb = if matches!(call, TransitionCall::Goto { .. }) { "goto" } else { "fadeto" };
+        self.pending_transition = Some(call);
+        Ok(format!("{} {} ({})", verb, target, when))
+    }
+
+    /// 短いフェードをかけて全停止する。
+    pub fn hush(&mut self, fade_seconds: f64) {
+        if self.active.is_none() && self.crossfade.is_none() {
+            return;
+        }
+        let total = (fade_seconds.max(0.0) * self.sample_rate) as u64;
+        if total == 0 {
+            self.stop_all();
+        } else {
+            self.hush_fade = Some(HushFade { elapsed: 0, total });
+        }
+    }
+
+    /// 即時に全停止し、バス（リバーブなど）の残響も切る。
+    pub fn panic(&mut self) {
+        self.stop_all();
+        for (name, bus) in self.bus_defs.clone() {
+            let Some(&idx) = self.bus_index.get(&name) else { continue };
+            let mut build_ctx = graph::BuildCtx {
+                sample_rate: self.sample_rate,
+                tempo: self.tempo_default,
+                bus_index: &self.bus_index,
+                fns: &self.fn_defs,
+                sample_cache: &mut self.sample_cache,
+                base_dir: self.base_dir.clone(),
+                gate_samples_hint: 0,
+            };
+            if let Ok(chain) = graph::build_pipeline(&bus.body, &self.globals, &mut build_ctx) {
+                self.bus_runtimes[idx].chain = chain;
+            }
+            self.bus_runtimes[idx].input_accum = (0.0, 0.0);
+        }
+    }
+
+    fn stop_all(&mut self) {
+        let was_playing = self.active.is_some();
+        self.active = None;
+        self.crossfade = None;
+        self.pending_transition = None;
+        self.hush_fade = None;
+        if was_playing {
+            self.events.push(EngineEvent::ActiveChanged { state: None, at_beat: self.beat_clock });
+        }
+    }
+
+    /// 溜まった通知を取り出す。
+    pub fn drain_events(&mut self) -> Vec<EngineEvent> {
+        std::mem::take(&mut self.events)
     }
 
     fn start_transition(&mut self, action: TransitionCall) {
         let target_name = match &action {
-            TransitionCall::Goto { state, .. } => state,
-            TransitionCall::Fadeto { state, .. } => state,
+            TransitionCall::Goto { state, .. } => state.clone(),
+            TransitionCall::Fadeto { state, .. } => state.clone(),
         };
-        let Some(decl) = self.state_defs.get(target_name).cloned() else {
+        let Some(decl) = self.state_defs.get(&target_name).cloned() else {
             eprintln!("stater: unknown state '{}' in transition", target_name);
             return;
         };
@@ -546,12 +794,19 @@ impl Engine {
                 self.active = Some(new_inst);
             }
         }
+        self.events.push(EngineEvent::ActiveChanged { state: Some(target_name.clone()), at_beat: self.beat_clock });
     }
 
     pub fn process_sample(&mut self) -> (f32, f32) {
         let ctx = NodeCtx { sample_rate: self.sample_rate };
         let mut sends: Vec<(usize, Stereo)> = Vec::new();
         let mut master: Stereo = (0.0, 0.0);
+
+        let beat_len = match &self.active {
+            Some(a) => a.transport.beat_len_samples,
+            None => 60.0 / self.tempo_default.max(1.0) * self.sample_rate,
+        };
+        self.beat_clock += 1.0 / beat_len.max(1.0);
 
         if let Some(active) = &mut self.active {
             let (bar_started, loop_started) = active.transport.tick();
@@ -560,8 +815,14 @@ impl Engine {
                 if let Some(new_on) = active.pending_control_update.take() {
                     active.on_clauses = new_on;
                 }
+                for ticket in active.pending_control_tickets.drain(..) {
+                    self.events.push(EngineEvent::Applied { ticket, at_beat: self.beat_clock });
+                }
             }
             if loop_started {
+                for ticket in active.pending_lane_tickets.drain(..) {
+                    self.events.push(EngineEvent::Applied { ticket, at_beat: self.beat_clock });
+                }
                 if let Some(new_decl) = active.pending_lane_update.take() {
                     if let Err(e) = rebuild_instance_lanes(
                         active,
@@ -672,10 +933,22 @@ impl Engine {
             self.crossfade = None;
         }
 
+        // hush のフェードはステートの出力とセンドにだけかける（バスの残響は自然に減衰させる）
+        let mut hush_gain = 1.0f32;
+        if let Some(h) = &mut self.hush_fade {
+            hush_gain = (1.0 - (h.elapsed as f64 / h.total.max(1) as f64).min(1.0)) as f32;
+            master.0 *= hush_gain;
+            master.1 *= hush_gain;
+            h.elapsed += 1;
+            if h.elapsed >= h.total {
+                self.stop_all();
+            }
+        }
+
         for (idx, contrib) in sends {
             if let Some(b) = self.bus_runtimes.get_mut(idx) {
-                b.input_accum.0 += contrib.0;
-                b.input_accum.1 += contrib.1;
+                b.input_accum.0 += contrib.0 * hush_gain;
+                b.input_accum.1 += contrib.1 * hush_gain;
             }
         }
         let mut bus_sends: Vec<(usize, Stereo)> = Vec::new();

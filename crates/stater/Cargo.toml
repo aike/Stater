@@ -11,6 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 stater-core = { path = "../stater-core" }
+lcp = { path = "../lcp" }
+tungstenite = "0.30"
+serde_json = "1"
 cpal = "0.15"
 notify = "6.1"
 anyhow = "1.0"

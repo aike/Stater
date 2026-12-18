@@ -1,6 +1,15 @@
+mod engine;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
+
+use engine::{EngineInfo, EngineProcess};
+
+#[tauri::command]
+fn engine_info(engine: State<EngineProcess>) -> EngineInfo {
+    engine.info()
+}
 
 #[tauri::command]
 fn read_text_file(path: String) -> Result<String, String> {
@@ -32,10 +41,10 @@ fn last_file_store(app: &AppHandle) -> Result<PathBuf, String> {
 #[tauri::command]
 fn get_last_file(app: AppHandle) -> Result<Option<String>, String> {
     // run.sh などから開くファイルを指定された場合は、前回のファイルより優先する
-    if let Ok(p) = std::env::var("LCEDITOR_OPEN") {
-        if !p.trim().is_empty() {
-            return Ok(Some(p));
-        }
+    if let Ok(p) = std::env::var("LCEDITOR_OPEN")
+        && !p.trim().is_empty()
+    {
+        return Ok(Some(p));
     }
     let store = last_file_store(&app)?;
     match fs::read_to_string(store) {
@@ -52,14 +61,21 @@ fn set_last_file(app: AppHandle, path: Option<String>) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(EngineProcess::spawn())
         .invoke_handler(tauri::generate_handler![
             read_text_file,
             write_text_file,
             get_last_file,
-            set_last_file
+            set_last_file,
+            engine_info
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            handle.state::<EngineProcess>().kill();
+        }
+    });
 }

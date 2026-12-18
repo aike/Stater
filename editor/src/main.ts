@@ -1,13 +1,17 @@
 import type { EditorView } from "@codemirror/view";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { blockRangeAt, changeFontSize, createEditor, flash, replaceDoc, setErrorLine } from "./editor";
-import { StaterFileAdapter } from "./engine/stater-file";
-import type { EngineAdapter, LogMessage, ParamBinding } from "./engine/types";
+import { changeFontSize, createEditor, flash, replaceDoc } from "./editor";
+import { type EvalScope, LcpEngine } from "./engine/lcp-engine";
+import type { LogMessage } from "./engine/types";
 import { knobExtension, knobsOf } from "./widgets/knob";
 import * as file from "./file";
+import { setupCommandLine } from "./commandline";
 
-const DEFAULT_DOC = `// lceditor — ⌘↵ で保存（stater がホットリロード）
+const ENGINE_URL = "ws://127.0.0.1:7770/lcp";
+
+const DEFAULT_DOC = `// lceditor — ⌘↵ カーソルのブロックを評価 · ⌘⇧↵ 全体 · ⌘L コマンド · ⌘. 停止
 tempo: 120
 
 state main {
@@ -32,7 +36,6 @@ const appWindow = getCurrentWindow();
 
 let currentPath: string | null = null;
 let dirty = false;
-let engineReady = false;
 /** 最後に評価したときのノブの値（ダブルクリックで戻す先） */
 const evaluatedValues = new Map<string, number>();
 
@@ -63,56 +66,31 @@ function log(msg: LogMessage) {
 
 // ---- エンジン ----
 
-// view は後で生成されるが、評価時（＝保存時）には存在する
-const engine: EngineAdapter = new StaterFileAdapter(async () => ((await saveFile(view)) ? currentPath : null));
-engine.onLog(log);
+const engine = new LcpEngine({
+  url: ENGINE_URL,
+  view: () => view,
+  path: () => currentPath,
+  log,
+  onStatus: (st) => {
+    engineStatus.textContent = st.connected ? `engine: ${st.label}` : st.label;
+    engineStatus.className = st.connected ? "ready" : "error";
+  },
+  onEvaluated: (ranges) => {
+    for (const k of knobsOf(view.state)) {
+      if (ranges.some((r) => k.numFrom >= r.from && k.to <= r.to)) evaluatedValues.set(k.id, k.value);
+    }
+  },
+  flash,
+});
 
-engine
-  .init()
-  .then(() => {
-    engineReady = true;
-    engineStatus.textContent = `engine: ${engine.name}`;
-    engineStatus.className = "ready";
-  })
-  .catch((e) => {
-    engineStatus.textContent = `engine: ${engine.name} (init failed)`;
-    engineStatus.className = "error";
-    log({ level: "error", text: `engine init failed: ${e?.message ?? e}` });
-  });
-
-async function runEval(view: EditorView, scope: "auto" | "line" | "document") {
-  if (!engineReady) {
-    log({ level: "error", text: "engine is not ready yet" });
-    return;
-  }
-  const state = view.state;
-  let range: { from: number; to: number };
-  if (scope === "document" || engine.evalScope === "document") {
-    range = { from: 0, to: state.doc.length };
-  } else if (scope === "line") {
-    const sel = state.selection.main;
-    range = sel.empty ? state.doc.lineAt(sel.head) : { from: sel.from, to: sel.to };
-  } else {
-    range = blockRangeAt(state, state.selection.main.head);
-  }
-  const code = state.sliceDoc(range.from, range.to);
-  if (!code.trim()) return;
-
-  // 評価範囲内のノブ（位置は評価コード基準に変換）
-  const params: ParamBinding[] = knobsOf(state)
-    .filter((k) => k.numFrom >= range.from && k.to <= range.to)
-    .map((k) => ({ id: k.id, value: k.value, numFrom: k.numFrom - range.from, to: k.to - range.from }));
-
-  flash(view, range.from, range.to);
-  setErrorLine(view, null);
-  const res = await engine.evaluate(code, params);
-  if (res.ok) for (const p of params) evaluatedValues.set(p.id, p.value);
-  if (!res.ok && res.error.line != null) {
-    // 評価コード内の行番号 → 文書上の行番号
-    const baseLine = view.state.doc.lineAt(Math.min(range.from, view.state.doc.length)).number;
-    setErrorLine(view, baseLine + res.error.line - 1);
-  }
+function runEval(scope: EvalScope) {
+  engine.evaluate(scope);
 }
+
+// エディタが子プロセスとして起動したエンジン（Tauri 側）の状態
+invoke<{ spawned: boolean; detail: string }>("engine_info")
+  .then((info) => log({ level: info.spawned ? "info" : "error", text: info.detail }))
+  .catch(() => {});
 
 // ---- ファイル操作 ----
 
@@ -124,6 +102,7 @@ async function confirmDiscard(): Promise<boolean> {
 async function loadPath(view: EditorView, path: string) {
   const text = await file.readFile(path);
   replaceDoc(view, text);
+  engine.onDocReplaced();
   currentPath = path;
   dirty = false;
   updateTitle();
@@ -166,6 +145,7 @@ async function saveFile(view: EditorView, saveAs = false): Promise<boolean> {
 async function newFile(view: EditorView) {
   if (!(await confirmDiscard())) return;
   replaceDoc(view, DEFAULT_DOC);
+  engine.onDocReplaced();
   currentPath = null;
   dirty = false;
   updateTitle();
@@ -182,20 +162,24 @@ const run = (fn: (v: EditorView) => unknown) => (v: EditorView) => {
 const view = createEditor({
   parent: $("editor"),
   doc: DEFAULT_DOC,
-  onChange: () => setDirty(true),
+  onUpdate: (u) => {
+    if (!u.docChanged) return;
+    setDirty(true);
+    engine.onUpdate(u);
+  },
   extra: [
     knobExtension({
-      onChange: (id, value) => {
-        if (engineReady) engine.setParam(id, value);
-      },
+      onChange: (id, value) => engine.setParam(id, value),
       resetValue: (id) => evaluatedValues.get(id) ?? null,
     }),
   ],
   keys: [
-    { key: "Mod-Enter", run: run((v) => runEval(v, "auto")) },
-    { key: "Shift-Enter", run: run((v) => runEval(v, "line")) },
-    { key: "Mod-Shift-Enter", run: run((v) => runEval(v, "document")) },
+    { key: "Mod-Enter", run: run(() => runEval("cursor")) },
+    { key: "Shift-Enter", run: run(() => runEval("line")) },
+    { key: "Mod-Shift-Enter", run: run(() => runEval("all")) },
     { key: "Mod-.", run: run(() => engine.hush()), preventDefault: true },
+    { key: "Mod-Shift-.", run: run(() => engine.panic()), preventDefault: true },
+    { key: "Mod-l", run: run(() => commandLine.focus()), preventDefault: true },
     { key: "Mod-s", run: run((v) => saveFile(v)), preventDefault: true },
     { key: "Mod-Shift-s", run: run((v) => saveFile(v, true)), preventDefault: true },
     { key: "Mod-o", run: run((v) => openFile(v)), preventDefault: true },
@@ -206,6 +190,13 @@ const view = createEditor({
 });
 view.focus();
 updateTitle();
+
+const commandLine = setupCommandLine({
+  input: $("cmd") as HTMLInputElement,
+  run: (text) => engine.command(text),
+  back: () => view.focus(),
+});
+engine.start();
 
 // 前回のファイルを開く
 file

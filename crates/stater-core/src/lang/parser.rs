@@ -7,6 +7,9 @@ use crate::lang::lexer::{pitch_to_midi, Lexer, SpannedToken, Token};
 pub struct ParseError {
     pub message: String,
     pub line: usize,
+    /// エラー位置（バイト、半開区間）
+    pub start: usize,
+    pub end: usize,
 }
 
 impl fmt::Display for ParseError {
@@ -19,9 +22,29 @@ impl std::error::Error for ParseError {}
 type PResult<T> = Result<T, ParseError>;
 
 pub fn parse_source(src: &str) -> Result<Program, String> {
-    let toks = Lexer::new(src).tokenize().map_err(|e| e.to_string())?;
+    parse_source_spanned(src).map_err(|e| e.to_string())
+}
+
+/// エラー位置（バイト範囲）付きで解析する。
+pub fn parse_source_spanned(src: &str) -> Result<Program, ParseError> {
+    let toks = Lexer::new(src).tokenize().map_err(lex_to_parse_error)?;
     let mut p = Parser::new(toks);
-    p.parse_program().map_err(|e| e.to_string())
+    p.parse_program()
+}
+
+/// ライブコマンド（`goto(...)` / `fadeto(...)`）を 1 つ解析する。
+pub fn parse_command(src: &str) -> Result<TransitionCall, ParseError> {
+    let toks = Lexer::new(src).tokenize().map_err(lex_to_parse_error)?;
+    let mut p = Parser::new(toks);
+    let call = p.parse_transition_call()?;
+    if !matches!(p.peek(), Token::Eof) {
+        return Err(p.err(format!("unexpected {:?} after command", p.peek())));
+    }
+    Ok(call)
+}
+
+fn lex_to_parse_error(e: crate::lang::lexer::LexError) -> ParseError {
+    ParseError { message: e.message, line: e.line, start: e.pos, end: e.pos + 1 }
 }
 
 pub struct Parser {
@@ -58,7 +81,8 @@ impl Parser {
     }
 
     fn err(&self, msg: impl Into<String>) -> ParseError {
-        ParseError { message: msg.into(), line: self.line() }
+        let t = &self.toks[self.pos];
+        ParseError { message: msg.into(), line: t.line, start: t.start, end: t.end.max(t.start + 1) }
     }
 
     fn check_ident(&self, s: &str) -> bool {
