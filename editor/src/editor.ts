@@ -1,5 +1,5 @@
 import { EditorView, basicSetup } from "codemirror";
-import { javascript } from "@codemirror/lang-javascript";
+import { stater } from "./lang/stater";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { blocksExtension } from "./blocks";
@@ -31,14 +31,6 @@ export function flash(view: EditorView, ranges: { from: number; to: number }[], 
   setTimeout(() => view.dispatch({ effects: flashEffect.of(null) }), ms);
 }
 
-// ---- フォントサイズ ----
-
-let fontSize = 16;
-export function changeFontSize(delta: number) {
-  fontSize = Math.min(48, Math.max(9, fontSize + delta));
-  document.documentElement.style.setProperty("--font-size", `${fontSize}px`);
-}
-
 // ---- 生成 ----
 
 export interface EditorOptions {
@@ -55,7 +47,7 @@ export function createEditor(opts: EditorOptions): EditorView {
   extensions = [
     Prec.highest(keymap.of(opts.keys)),
     basicSetup,
-    javascript(),
+    stater(),
     oneDark,
     flashField,
     blocksExtension(),

@@ -126,6 +126,8 @@ pub fn format_beat_steps(steps: &[u8]) -> String {
 pub struct Program {
     pub tempo: f64,
     pub entry: Option<String>,
+    /// `samples: "dir", ...`：サンプルを探すフォルダ（文書のフォルダからの相対パス。samples.rs）
+    pub sample_dirs: Vec<String>,
     pub lets: Vec<LetDecl>,
     pub fns: Vec<FnDecl>,
     pub buses: Vec<BusDecl>,

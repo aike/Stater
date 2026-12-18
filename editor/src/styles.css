@@ -549,3 +549,25 @@ canvas.lc-meter {
   border-radius: 2px;
   cursor: text;
 }
+
+/* カーソル行（いつも少し見えるように） */
+#editor .cm-activeLine {
+  background: rgba(97, 175, 239, 0.06);
+}
+
+/* 演奏モード（⌘⇧F）：コンソールとステータスバーを隠し、カーソル行を強調する */
+body.perform #console,
+body.perform #statusbar {
+  display: none;
+}
+body.perform #editor .cm-activeLine {
+  background: rgba(97, 175, 239, 0.16);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+body.perform #editor .cm-activeLineGutter {
+  background: rgba(97, 175, 239, 0.16);
+  color: var(--fg);
+}
+body.perform #statebar {
+  font-size: 1.15em;
+}

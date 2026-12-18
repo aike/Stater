@@ -138,6 +138,7 @@ impl Parser {
     pub fn parse_program(&mut self) -> PResult<Program> {
         let mut tempo = 120.0;
         let mut entry = None;
+        let mut sample_dirs = vec![];
         let mut lets = vec![];
         let mut fns = vec![];
         let mut buses = vec![];
@@ -157,6 +158,24 @@ impl Parser {
                         self.expect(Token::Colon)?;
                         entry = Some(self.expect_ident()?);
                     }
+                    "samples" => {
+                        self.advance();
+                        self.expect(Token::Colon)?;
+                        loop {
+                            match self.peek().clone() {
+                                Token::Str(s) => {
+                                    self.advance();
+                                    sample_dirs.push(s);
+                                }
+                                other => return Err(self.err(format!("samples: expects folder names in quotes, got {:?}", other))),
+                            }
+                            if matches!(self.peek(), Token::Comma) {
+                                self.advance();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
                     "let" => {
                         self.advance();
                         let n = self.expect_ident()?;
@@ -173,7 +192,7 @@ impl Parser {
             }
         }
 
-        Ok(Program { tempo, entry, lets, fns, buses, states })
+        Ok(Program { tempo, entry, sample_dirs, lets, fns, buses, states })
     }
 
     fn parse_fn_decl(&mut self) -> PResult<FnDecl> {

@@ -1,4 +1,5 @@
 import { StateBar } from "./statebar";
+import { Autosaver, shouldOfferRecovery } from "./autosave";
 import { inlineMeterExtension, paintMeters, setInlineMeterData } from "./widgets/meter";
 import { paintPlayheads } from "./widgets/playhead";
 import { playersOf } from "./blocks";
@@ -6,7 +7,8 @@ import { EditorView } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { changeFontSize, createEditor, flash, replaceDoc } from "./editor";
+import { createEditor, flash, replaceDoc } from "./editor";
+import { changeFontSize, resetFontSize, toggleFullscreen, togglePerformMode } from "./perform";
 import { type EvalScope, LcpEngine } from "./engine/lcp-engine";
 import type { LogMessage } from "./engine/types";
 import { knobExtension } from "./widgets/knob";
@@ -103,11 +105,46 @@ invoke<{ spawned: boolean; detail: string }>("engine_info")
   .then((info) => log({ level: info.spawned ? "info" : "error", text: info.detail }))
   .catch(() => {});
 
+// ---- 自動保存 ----
+
+const autosaver = new Autosaver(
+  { write: file.writeAutosave, remove: file.removeAutosave },
+  (e) => log({ level: "error", text: `自動保存に失敗しました: ${e}` }),
+);
+autosaver.start(3000);
+
+/** 退避ファイルが残っていれば、復元するか尋ねる。復元したら true */
+async function offerRecovery(view: EditorView, path: string | null, original: string | null): Promise<boolean> {
+  const saved = await file.readAutosave(path).catch(() => null);
+  if (!shouldOfferRecovery(original, saved)) {
+    if (saved) await autosaver.clear(path);
+    return false;
+  }
+  const when = new Date(saved!.savedAt * 1000).toLocaleString();
+  const yes = await ask(
+    `${path ? file.basename(path) : "無題の文書"} に、保存されていない変更が残っています（${when} に自動保存）。\n復元しますか？`,
+    { title: "lceditor", kind: "warning", okLabel: "復元する", cancelLabel: "破棄する" },
+  );
+  if (!yes) {
+    await autosaver.clear(path);
+    return false;
+  }
+  replaceDoc(view, saved!.text);
+  engine.onDocReplaced();
+  dirty = false;
+  setDirty(true);
+  autosaver.changed(saved!.text);
+  log({ level: "info", text: `自動保存から復元しました: ${saved!.autosavePath}` });
+  return true;
+}
+
 // ---- ファイル操作 ----
 
 async function confirmDiscard(): Promise<boolean> {
   if (!dirty) return true;
-  return ask("保存されていない変更があります。破棄しますか？", { title: "lceditor", kind: "warning" });
+  const ok = await ask("保存されていない変更があります。破棄しますか？", { title: "lceditor", kind: "warning" });
+  if (ok) await autosaver.clear();
+  return ok;
 }
 
 async function loadPath(view: EditorView, path: string) {
@@ -115,9 +152,11 @@ async function loadPath(view: EditorView, path: string) {
   replaceDoc(view, text);
   engine.onDocReplaced();
   currentPath = path;
+  autosaver.setPath(path);
   dirty = false;
   updateTitle();
   await file.setLastFile(path);
+  await offerRecovery(view, path, text);
 }
 
 async function openFile(view: EditorView) {
@@ -141,7 +180,11 @@ async function saveFile(view: EditorView, saveAs = false): Promise<boolean> {
   try {
     await file.writeFile(path, view.state.doc.toString());
     const changedPath = path !== currentPath;
+    // 保存した文書の退避ファイルは要らない（名前を付けて保存したら、元の名前の分も消す）
+    await autosaver.clear(currentPath);
     currentPath = path;
+    autosaver.setPath(path);
+    if (changedPath) await autosaver.clear(path);
     dirty = false;
     updateTitle();
     if (changedPath) await file.setLastFile(path);
@@ -158,6 +201,8 @@ async function newFile(view: EditorView) {
   replaceDoc(view, DEFAULT_DOC);
   engine.onDocReplaced();
   currentPath = null;
+  autosaver.setPath(null);
+  await autosaver.clear(null);
   dirty = false;
   updateTitle();
   await file.setLastFile(null);
@@ -191,6 +236,7 @@ const view = createEditor({
     stateBar.update(u.state);
     if (!u.docChanged) return;
     setDirty(true);
+    autosaver.changed(u.state.doc.toString());
     engine.onUpdate(u);
   },
   extra: [
@@ -221,6 +267,18 @@ const view = createEditor({
     { key: "Mod-n", run: run((v) => newFile(v)), preventDefault: true },
     { key: "Mod-=", run: run(() => changeFontSize(1)), preventDefault: true },
     { key: "Mod--", run: run(() => changeFontSize(-1)), preventDefault: true },
+    { key: "Mod-0", run: run(() => resetFontSize()), preventDefault: true },
+    { key: "Ctrl-Mod-f", run: run(() => toggleFullscreen()), preventDefault: true },
+    {
+      key: "Mod-Shift-f",
+      run: run((v) =>
+        togglePerformMode((on) => {
+          log({ level: "info", text: on ? "演奏モード（⌘⇧F で戻る）" : "演奏モードを終了" });
+          requestAnimationFrame(() => v.requestMeasure());
+        }),
+      ),
+      preventDefault: true,
+    },
   ],
 });
 
@@ -249,12 +307,17 @@ engine.start();
 file
   .getLastFile()
   .then(async (p) => {
-    if (!p) return;
+    if (!p) {
+      // 無題の文書の書きかけが残っていれば復元を提案する
+      await offerRecovery(view, null, DEFAULT_DOC);
+      return;
+    }
     try {
       await loadPath(view, p);
     } catch {
       log({ level: "info", text: `last file not found: ${p}` });
       await file.setLastFile(null);
+      await offerRecovery(view, null, DEFAULT_DOC);
     }
   })
   .catch(() => {});
@@ -267,4 +330,5 @@ appWindow.onCloseRequested(async (event) => {
     kind: "warning",
   });
   if (!discard) event.preventDefault();
+  else await autosaver.clear();
 });

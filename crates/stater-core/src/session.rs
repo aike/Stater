@@ -28,6 +28,7 @@ pub enum BlockRole {
 pub enum ItemDecl {
     Tempo(f64),
     Entry(String),
+    Samples(Vec<String>),
     Let(LetDecl),
     Fn(FnDecl),
     Bus(BusDecl),
@@ -137,7 +138,7 @@ impl Block {
         match self.kind {
             ItemKind::State | ItemKind::Bus => BlockRole::Player,
             ItemKind::Fn | ItemKind::Let => BlockRole::Definition,
-            ItemKind::Tempo | ItemKind::Entry => BlockRole::Setup,
+            ItemKind::Tempo | ItemKind::Entry | ItemKind::Samples => BlockRole::Setup,
         }
     }
 }
@@ -196,7 +197,7 @@ pub fn analyze(src: &str) -> Analysis {
             severity: Severity::Error,
             start: s.start,
             end: s.end,
-            message: "unexpected text outside of a top-level item (expected tempo, entry, let, fn, bus or state)".into(),
+            message: "unexpected text outside of a top-level item (expected tempo, entry, samples, let, fn, bus or state)".into(),
             block_id: None,
         });
     }
@@ -319,7 +320,7 @@ impl KnobCtx<'_> {
                 self.pipeline(&mut f.body, &prefix);
             }
             ItemDecl::Let(l) => self.forbid(&mut l.value, "knob() cannot be used in let; write it where the value is used"),
-            ItemDecl::Tempo(_) | ItemDecl::Entry(_) => {}
+            ItemDecl::Tempo(_) | ItemDecl::Entry(_) | ItemDecl::Samples(_) => {}
         }
     }
 
@@ -505,6 +506,7 @@ fn extract(kind: ItemKind, p: Program) -> Option<ItemDecl> {
     Some(match kind {
         ItemKind::Tempo => ItemDecl::Tempo(p.tempo),
         ItemKind::Entry => ItemDecl::Entry(p.entry?),
+        ItemKind::Samples => ItemDecl::Samples(p.sample_dirs),
         ItemKind::Let => ItemDecl::Let(p.lets.into_iter().next()?),
         ItemKind::Fn => ItemDecl::Fn(p.fns.into_iter().next()?),
         ItemKind::Bus => ItemDecl::Bus(p.buses.into_iter().next()?),
@@ -595,11 +597,12 @@ impl Session {
             }
         }
 
-        let mut program = Program { tempo: 120.0, entry: None, lets: vec![], fns: vec![], buses: vec![], states: vec![] };
+        let mut program = Program { tempo: 120.0, entry: None, sample_dirs: vec![], lets: vec![], fns: vec![], buses: vec![], states: vec![] };
         for (_, d) in items {
             match d {
                 ItemDecl::Tempo(t) => program.tempo = t,
                 ItemDecl::Entry(e) => program.entry = Some(e),
+                ItemDecl::Samples(d) => program.sample_dirs.extend(d),
                 ItemDecl::Let(l) => program.lets.push(l),
                 ItemDecl::Fn(f) => program.fns.push(f),
                 ItemDecl::Bus(b) => program.buses.push(b),

@@ -21,6 +21,11 @@ FILE="$(cd "$(dirname "$FILE")" && pwd)/$(basename "$FILE")"
 # エディタが起動するエンジンを、最適化ありでビルドしておく
 cargo build --release -p stater
 
+# サンプル集がひとつもなければ、Dirt-Samples の入れ方を案内する
+if ./target/release/stater samples list | grep -q "(none)"; then
+  echo "run.sh: サンプル集がありません。sample(\"bd:3\") などを使うには: ./target/release/stater samples install dirt"
+fi
+
 if [ ! -d editor/node_modules ]; then
   (cd editor && npm install)
 fi

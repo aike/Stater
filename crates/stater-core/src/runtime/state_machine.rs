@@ -1,5 +1,6 @@
+use crate::samples::SampleLocator;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rand::rngs::SmallRng;
@@ -240,6 +241,8 @@ pub struct Engine {
     pub sample_rate: f64,
     tempo_default: f64,
     base_dir: PathBuf,
+    /// 文書の `samples:`（サンプルを探すフォルダ）
+    sample_dirs: Vec<String>,
     entry: Option<String>,
 
     state_defs: HashMap<String, StateDecl>,
@@ -480,7 +483,7 @@ fn rebuild_instance_lanes(
     fn_defs: &HashMap<String, FnDecl>,
     bus_index: &HashMap<String, usize>,
     sample_cache: &mut HashMap<String, Arc<SampleData>>,
-    base_dir: &Path,
+    base_dir: &SampleLocator,
     sample_rate: f64,
     globals: &Env,
 ) -> Result<(), String> {
@@ -514,7 +517,7 @@ fn rebuild_instance_lanes(
                 bus_index,
                 fns: fn_defs,
                 sample_cache,
-                base_dir: base_dir.to_path_buf(),
+                samples: base_dir.clone(),
                 gate_samples_hint: 0,
             };
             let mut runtime = build_one_lane(lane_decl, globals, &mut build_ctx, tempo, sample_rate)?;
@@ -551,7 +554,7 @@ fn process_instance(
     fn_defs: &HashMap<String, FnDecl>,
     bus_index: &HashMap<String, usize>,
     sample_cache: &mut HashMap<String, Arc<SampleData>>,
-    base_dir: &Path,
+    base_dir: &SampleLocator,
     sample_rate: f64,
 ) -> Stereo {
     let mut mix: Stereo = (0.0, 0.0);
@@ -616,7 +619,7 @@ fn process_instance(
                                 bus_index,
                                 fns: fn_defs,
                                 sample_cache,
-                                base_dir: base_dir.to_path_buf(),
+                                samples: base_dir.clone(),
                                 gate_samples_hint: t.step_samples.max(1.0) as u64,
                             };
                             match graph::build_pipeline(&t.voice_pipeline, &env, &mut build_ctx) {
@@ -661,6 +664,7 @@ impl Engine {
             sample_rate,
             tempo_default: 120.0,
             base_dir,
+            sample_dirs: Vec::new(),
             entry: None,
             state_defs: HashMap::new(),
             fn_defs: HashMap::new(),
@@ -697,6 +701,7 @@ impl Engine {
             sample_rate,
             tempo_default: program.tempo,
             base_dir,
+            sample_dirs: program.sample_dirs.clone(),
             entry: None,
             state_defs: HashMap::new(),
             fn_defs: HashMap::new(),
@@ -750,7 +755,7 @@ impl Engine {
                 bus_index: &self.bus_index,
                 fns: &self.fn_defs,
                 sample_cache: &mut self.sample_cache,
-                base_dir: self.base_dir.clone(),
+                samples: SampleLocator::new(self.base_dir.clone(), self.sample_dirs.clone()),
                 gate_samples_hint: 0,
             };
             build_lanes(decl, &self.globals, &mut build_ctx, tempo, self.sample_rate)?
@@ -800,7 +805,7 @@ impl Engine {
                 bus_index: &bus_index,
                 fns: &fn_map,
                 sample_cache: &mut cache_clone,
-                base_dir: self.base_dir.clone(),
+                samples: SampleLocator::new(self.base_dir.clone(), self.sample_dirs.clone()),
                 gate_samples_hint: 0,
             };
             graph::build_pipeline(&bus.body, &globals, &mut build_ctx).map_err(|e| format!("bus '{}': {}", bus.name, e))?;
@@ -815,7 +820,7 @@ impl Engine {
                     bus_index: &bus_index,
                     fns: &fn_map,
                     sample_cache: &mut cache_clone,
-                    base_dir: self.base_dir.clone(),
+                    samples: SampleLocator::new(self.base_dir.clone(), self.sample_dirs.clone()),
                     gate_samples_hint: 44100,
                 };
                 match &lane.kind {
@@ -854,7 +859,9 @@ impl Engine {
             defs_changed |= changed;
             self.fn_defs.insert(f.name.clone(), f.clone());
         }
-        let lets_fp = format!("{:?}/{}", program.lets, program.tempo);
+        // サンプルのフォルダが変わったら、サンプルを読み直すためにレーンを作り直す
+        self.sample_dirs = program.sample_dirs.clone();
+        let lets_fp = format!("{:?}/{}/{:?}/{:?}", program.lets, program.tempo, program.sample_dirs, self.base_dir);
         if lets_fp != self.lets_fingerprint {
             defs_changed |= !self.lets_fingerprint.is_empty();
             self.lets_fingerprint = lets_fp;
@@ -877,7 +884,7 @@ impl Engine {
                     bus_index: &self.bus_index,
                     fns: &self.fn_defs,
                     sample_cache: &mut self.sample_cache,
-                    base_dir: self.base_dir.clone(),
+                    samples: SampleLocator::new(self.base_dir.clone(), self.sample_dirs.clone()),
                     gate_samples_hint: 0,
                 };
                 match graph::build_pipeline(&bus.body, &self.globals, &mut build_ctx) {
@@ -1233,7 +1240,7 @@ impl Engine {
                 bus_index: &self.bus_index,
                 fns: &self.fn_defs,
                 sample_cache: &mut self.sample_cache,
-                base_dir: self.base_dir.clone(),
+                samples: SampleLocator::new(self.base_dir.clone(), self.sample_dirs.clone()),
                 gate_samples_hint: 0,
             };
             if let Ok(chain) = graph::build_pipeline(&bus.body, &self.globals, &mut build_ctx) {
@@ -1369,7 +1376,7 @@ impl Engine {
                         &self.fn_defs,
                         &self.bus_index,
                         &mut self.sample_cache,
-                        &self.base_dir,
+                        &SampleLocator::new(self.base_dir.clone(), self.sample_dirs.clone()),
                         self.sample_rate,
                         &self.globals,
                     ) {
@@ -1428,7 +1435,7 @@ impl Engine {
                 &self.fn_defs,
                 &self.bus_index,
                 &mut self.sample_cache,
-                &self.base_dir,
+                &SampleLocator::new(self.base_dir.clone(), self.sample_dirs.clone()),
                 self.sample_rate,
             );
             if let Some(cf) = &self.crossfade {
@@ -1459,7 +1466,7 @@ impl Engine {
                 &self.fn_defs,
                 &self.bus_index,
                 &mut self.sample_cache,
-                &self.base_dir,
+                &SampleLocator::new(self.base_dir.clone(), self.sample_dirs.clone()),
                 self.sample_rate,
             );
             if cf.hard {

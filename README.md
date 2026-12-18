@@ -49,6 +49,10 @@ Nothing plays at first. `⌘↵` evaluates the block under the cursor (a `state`
 | `⌘M` / `⌘⇧M` | mute / solo the lane at the cursor (20 ms fade) |
 | `⌘1`–`⌘9` | switch to the n-th state at the next bar (same as ⌘-clicking it in the header) |
 | `⌘.` / `⌘⇧.` | hush / panic (also cuts reverb tails) |
+| `⌘=` / `⌘-` / `⌘0` | font size up / down / reset |
+| `⌃⌘F` / `⌘⇧F` | fullscreen / performance mode (fullscreen, larger text, console hidden, cursor line emphasized) |
+
+Unsaved changes are autosaved every 3 seconds to `.<name>.autosave` next to the file; if the editor quits without saving, it offers to restore them the next time the file is opened.
 
 Knobs: write `knob(value, min..max, exp)` wherever a number goes (e.g. `cutoff: knob(800, 100..5000, exp)`). Evaluate once, then turning the knob changes the sound immediately and writes the value back into the text. For rhythms, `pattern: beat("x.x. x.xX")` shows a TR-606-style row of step buttons (click: on/off, Shift+click: accent). See `docs/language.md` §6.1 and `examples/knobs.stater`. `examples/showcase.stater` puts knobs, step buttons, meters, buses and state transitions together.
 
@@ -58,6 +62,18 @@ Meters: put `meter.level()`, `meter.scope()` or `meter.spectrum()` anywhere in a
 
 Syntax errors are underlined while you type. The bar on the left shows each block's state (green: applied,
 blinking yellow: waiting for the loop end, red: error, grey: muted lane, striped: edited since it was evaluated).
+
+## Samples (Dirt-Samples)
+
+`sample("bd:3")` plays the 4th file (counting from 0, in name order) of the `bd` folder, as in TidalCycles; `sample("dirt/sn:1")` names the collection too, and a path ending in `.wav` still works as before. To get TidalCycles' Dirt-Samples (about 230 MB, not part of this repo):
+
+```sh
+stater samples install dirt   # or: cargo run --release -p stater -- samples install dirt
+stater samples list           # collections Stater searches, in order
+stater samples list dirt      # folders and file counts
+```
+
+Stater searches, in order: the document's `samples: "./kit", ...` folders, `$STATER_SAMPLES` (`:`-separated), the standard folder (`~/Library/Application Support/Stater/samples/` on macOS, where `install` puts them), and SuperDirt's Dirt-Samples if SuperCollider has it. See `docs/language.md` §5.3.1 and `examples/dirt.stater`.
 
 ## Project layout
 

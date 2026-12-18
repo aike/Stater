@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- 構文ハイライトの見た目の確認用：examples/showcase.stater を表示する（エンジン不要） -->
+<html><head><meta charset="UTF-8" /><link rel="stylesheet" href="/src/styles.css" /></head>
+<body><div id="app"><div id="editor"></div></div>
+<script type="module">
+import { createEditor } from "/src/editor.ts";
+import src from "../../examples/showcase.stater?raw";
+const view = createEditor({ parent: document.getElementById("editor"), doc: src, keys: [], onUpdate: () => {} });
+const at = src.indexOf("state groove");
+view.dispatch({ selection: { anchor: src.indexOf("lane kick") } });
+requestAnimationFrame(() => { view.scrollDOM.scrollTop = view.lineBlockAt(at).top; document.body.classList.toggle("perform", location.search.includes("perform")); window.ready = true; });
+</script></body></html>

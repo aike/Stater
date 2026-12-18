@@ -22,4 +22,15 @@ export async function pickSavePath(current: string | null): Promise<string | nul
   return save({ filters: FILTERS, defaultPath: current ?? "untitled.stater" });
 }
 
+export interface AutosaveFile {
+  autosavePath: string;
+  text: string;
+  savedAt: number;
+  newer: boolean;
+}
+/** 自動保存（`path` が null なら無題の文書） */
+export const readAutosave = (path: string | null) => invoke<AutosaveFile | null>("read_autosave", { path });
+export const writeAutosave = (path: string | null, contents: string) => invoke<void>("write_autosave", { path, contents });
+export const removeAutosave = (path: string | null) => invoke<void>("remove_autosave", { path });
+
 export const basename = (p: string) => p.split(/[\\/]/).pop() ?? p;

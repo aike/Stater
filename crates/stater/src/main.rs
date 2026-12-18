@@ -1,3 +1,4 @@
+mod samples_cmd;
 mod server;
 mod status;
 
@@ -41,6 +42,15 @@ struct Cli {
 }
 
 fn main() {
+    // `stater samples ...` はファイルの再生とは別のコマンド（位置引数のファイルと区別するため先に見る）
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("samples") {
+        if let Err(e) = samples_cmd::run(&args[2..]) {
+            eprintln!("stater: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
     let cli = Cli::parse();
     if let Err(e) = run(cli) {
         eprintln!("stater: {}", e);

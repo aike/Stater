@@ -170,6 +170,7 @@ program        := top_level_item*
 
 top_level_item := tempo_decl
                  | entry_decl
+                 | samples_decl
                  | state_decl
                  | bus_decl
                  | fn_decl
@@ -178,6 +179,7 @@ top_level_item := tempo_decl
 
 tempo_decl     := "tempo" ":" number
 entry_decl     := "entry" ":" identifier
+samples_decl   := "samples" ":" string ("," string)*
 let_decl       := "let" identifier "=" expr
 live_command   := "!" statement
 ```
@@ -189,6 +191,16 @@ live_command   := "!" statement
 ```stater
 entry: intro
 ```
+
+### 4.1.1 `samples` 宣言（サンプルを探すフォルダ）
+
+`sample("bd:3")` のような名前で書いたサンプルを探すフォルダを足す（§5.3.1）。文書のフォルダからの相対パスか絶対パス、`~/` も使える。複数書いてよく、上に書いたものが先に探される。
+
+```stater
+samples: "./kit", "~/Music/my-samples"
+```
+
+書いたフォルダは「サンプル集」として扱う（中に `bd/` `sn/` などのフォルダが並ぶ。サンプル集の名前はフォルダ名）。変えて評価すると、サンプルを使うレーンをループの終わりに作り直す。
 
 ### 4.2 `let` 宣言（グローバル定数）
 
@@ -377,6 +389,37 @@ lane texture {
 
 - `mode: oneshot` はトリガーされるたびにサンプルを最初から 1 回再生する（発音中に再トリガーされた場合は多重発音、ポリフォニー数の上限はエンジン実装依存）。
 - `mode: loop` はサンプルをループ再生する。`sync: true` の場合、サンプルの長さを現在のステートの `loop_bars` の長さに合わせて再生速度を補正し、ループの先頭をステートのループ境界に同期させる。`sync: false`（既定）の場合、サンプル本来の速度で自由に（トランスポートと非同期に）ループする。
+
+#### 5.3.1 サンプルの指定：パスと名前
+
+`sample(...)` の文字列は 2 通りに読む。
+
+- **パス**：`.wav` で終わるか、`/` `./` `../` `~` で始まるもの。文書のフォルダからの相対パス（例：`"samples/claps/clap01.wav"`）。
+- **名前**：`フォルダ[:番号]` か `サンプル集/フォルダ[:番号]`（TidalCycles と同じ書き方）。
+
+```stater
+voice { sample("bd:3") |> out }        // 探索パスの bd フォルダの 4 番目（0 から数える）
+voice { sample("dirt/sn:1") |> out }   // サンプル集 dirt の sn フォルダ
+voice { sample("hh") |> out }          // 番号を省略すると 0
+```
+
+- フォルダの中の `.wav` をファイル名の順に並べて、0 から番号を付ける。番号がファイル数以上なら、ファイル数で割った余りを使う（`bd:24` は 24 個なら `bd:0`）。
+- **探索パス**（上が優先。同じ名前のフォルダは先に見つかったものを使う）：
+  1. 文書の `samples:`（§4.1.1）
+  2. 環境変数 `STATER_SAMPLES`（`:` 区切り。Windows は `;`）。マシンごとの置き場所（外付けドライブなど）に使う
+  3. 標準の置き場所の下の各フォルダ：macOS は `~/Library/Application Support/Stater/samples/`、Linux は `~/.local/share/stater/samples/`、Windows は `%APPDATA%\Stater\samples\`（環境変数 `STATER_SAMPLES_HOME` で変えられる）。`stater samples install` はここに入れる
+  4. SuperDirt の Dirt-Samples（SuperCollider で SuperDirt を入れてあれば。サンプル集の名前は `dirt`）
+- 見つからないとき、エディタは文字列に波線を引いて理由を出す（例：`no sample folder 'bdd' (did you mean 'bd'?)`）。その音は無音になる。
+
+**Dirt-Samples を入れる**（TidalCycles の標準のサンプル集。約 220 フォルダ、約 230MB。リポジトリには含めない）：
+
+```sh
+stater samples install dirt    # git clone で標準の置き場所の dirt/ へ
+stater samples list            # 探索パスのサンプル集の一覧
+stater samples list dirt       # dirt の中のフォルダとファイル数
+```
+
+`stater samples install <名前> <git の URL>` で、ほかのサンプル集も入れられる。
 
 ### 5.4 `on` 節（宣言的な自動遷移）
 
@@ -584,7 +627,7 @@ goto(drop, bar)
 
 | ノード | 説明 |
 |---|---|
-| `sample(path, mode, sync?, gain?, rate?)` | §5.3 参照 |
+| `sample(path, mode, sync?, gain?, rate?)` | §5.3 参照。`path` はファイルのパスか `"bd:3"` のような名前（§5.3.1） |
 
 ---
 

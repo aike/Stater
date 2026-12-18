@@ -368,3 +368,27 @@ fn showcase_example_evaluates_and_plays_offline() {
     assert!(states.starts_with(&["intro".to_string(), "groove".to_string(), "breakdown".to_string(), "groove".to_string()]), "{states:?}");
 }
 
+
+#[test]
+fn named_samples_resolve_through_samples_setting() {
+    // kit/bd/{a,b}.wav を作り、`samples: "kit"` と `sample("bd:1")` で b.wav（振幅 0.5）が鳴ることを確かめる（オフライン）
+    let dir = std::env::temp_dir().join(format!("stater-kit-{}", std::process::id()));
+    let bd = dir.join("kit/bd");
+    std::fs::create_dir_all(&bd).unwrap();
+    for (name, amp) in [("a.wav", 0.1f32), ("b.wav", 0.5)] {
+        let spec = hound::WavSpec { channels: 1, sample_rate: 2000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(bd.join(name), spec).unwrap();
+        for _ in 0..400 {
+            w.write_sample((amp * 32767.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+    let src = "tempo: 120\nsamples: \"kit\"\nstate a {\n loop_bars: 1\n lane d {\n  pattern: beat(\"x...\")\n  rate: 1/4\n  voice { sample(\"bd:1\") |> gain(1.0) |> out }\n }\n}\n";
+    let mut e = Engine::new_idle(dir.clone(), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, src, 1);
+    let p = peak(&mut e, 0.1);
+    let _ = std::fs::remove_dir_all(&dir);
+    // beat の x は 0.7 倍
+    assert!((p - 0.35).abs() < 0.03, "peak {p}");
+}

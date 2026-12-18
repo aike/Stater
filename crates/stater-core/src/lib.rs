@@ -6,6 +6,7 @@ pub mod dsp;
 pub mod lang;
 pub mod pattern;
 pub mod runtime;
+pub mod samples;
 pub mod session;
 pub mod transport;
 pub mod wav;

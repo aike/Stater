@@ -1,7 +1,7 @@
 //! トップレベル項目の切り出し。
 //!
 //! 構文エラーがあっても項目の境界を返せるよう、パーサとは独立に、トークン列の
-//! 括弧の深さだけを見て分割する。深さ 0 にある `tempo` / `entry` / `let` / `fn` /
+//! 括弧の深さだけを見て分割する。深さ 0 にある `tempo` / `entry` / `samples` / `let` / `fn` /
 //! `bus` / `state` を項目の先頭とみなし、次の項目の直前のトークンまでを 1 項目とする。
 
 use crate::lang::lexer::{LexError, Lexer, Token};
@@ -10,6 +10,7 @@ use crate::lang::lexer::{LexError, Lexer, Token};
 pub enum ItemKind {
     Tempo,
     Entry,
+    Samples,
     Let,
     Fn,
     Bus,
@@ -21,6 +22,7 @@ impl ItemKind {
         Some(match s {
             "tempo" => ItemKind::Tempo,
             "entry" => ItemKind::Entry,
+            "samples" => ItemKind::Samples,
             "let" => ItemKind::Let,
             "fn" => ItemKind::Fn,
             "bus" => ItemKind::Bus,
@@ -33,6 +35,7 @@ impl ItemKind {
         match self {
             ItemKind::Tempo => "tempo",
             ItemKind::Entry => "entry",
+            ItemKind::Samples => "samples",
             ItemKind::Let => "let",
             ItemKind::Fn => "fn",
             ItemKind::Bus => "bus",
@@ -79,7 +82,7 @@ pub fn outline(src: &str) -> Outline {
             if let Token::Ident(word) = &t.tok {
                 if let Some(kind) = ItemKind::from_keyword(word) {
                     let name = match kind {
-                        ItemKind::Tempo | ItemKind::Entry => None,
+                        ItemKind::Tempo | ItemKind::Entry | ItemKind::Samples => None,
                         _ => match toks.get(i + 1).map(|n| &n.tok) {
                             Some(Token::Ident(n)) => Some(n.clone()),
                             _ => None,

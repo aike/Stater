@@ -790,22 +790,32 @@ impl Server {
     /// 文書のフォルダからの相対パス、次にエンジンの作業フォルダからのパス
     fn sample_diagnostics(&self, doc_version: u64, doc_path: Option<&str>, only: Option<&[String]>) -> Vec<Diagnostic> {
         let base = doc_path.and_then(|p| std::path::Path::new(p).parent());
+        // 文書の `samples:`（評価していなくても、書いてあるものを使って確かめる）
+        let dirs: Vec<String> = self
+            .analysis
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.decl {
+                Some(session::ItemDecl::Samples(d)) => Some(d.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let locator = stater_core::samples::SampleLocator::new(base.map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(".")), dirs);
         let mut out = Vec::new();
         for b in self.analysis.blocks.iter().filter(|b| only.is_none_or(|ids| ids.contains(&b.id))) {
             for s in &b.samples {
-                let candidates: Vec<PathBuf> = base.map(|d| d.join(&s.path)).into_iter().chain([PathBuf::from(&s.path)]).collect();
-                let found = candidates.iter().find(|p| p.is_file());
-                let problem = match found {
-                    None => {
-                        let looked = candidates.first().map(|p| absolute(p)).unwrap_or_default();
+                let problem = match locator.resolve(&s.path) {
+                    Err(stater_core::samples::ResolveError::NoFile(p)) => {
                         let hint = if base.is_none() { " — save the document so relative paths resolve from its folder" } else { "" };
-                        Some(format!("sample not found: '{}' (looked for {}){}; it will be silent", s.path, looked, hint))
+                        Some(format!("sample not found: '{}' (looked for {}){}; it will be silent", s.path, absolute(&p), hint))
                     }
+                    Err(e) => Some(format!("{e}; it will be silent")),
                     // 評価のときだけ中身も読む（入力のたびには読まない）
-                    Some(p) if only.is_some() => stater_core::wav::load_wav(&p.to_string_lossy())
+                    Ok(p) if only.is_some() => stater_core::wav::load_wav(&p.to_string_lossy())
                         .err()
                         .map(|e| format!("cannot load sample '{}': {}; it will be silent", s.path, e)),
-                    Some(_) => None,
+                    Ok(_) => None,
                 };
                 if let Some(message) = problem {
                     out.push(Diagnostic {

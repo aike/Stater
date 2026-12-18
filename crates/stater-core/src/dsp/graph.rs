@@ -57,7 +57,8 @@ pub struct BuildCtx<'a> {
     pub bus_index: &'a HashMap<String, usize>,
     pub fns: &'a HashMap<String, FnDecl>,
     pub sample_cache: &'a mut HashMap<String, Arc<SampleData>>,
-    pub base_dir: std::path::PathBuf,
+    /// サンプルの探し方（文書のフォルダと `samples:`。samples.rs）
+    pub samples: crate::samples::SampleLocator,
     /// Duration (in samples) of the pattern step that triggered the voice being
     /// built, used as the ADSR sustain/gate length. Irrelevant outside of
     /// triggered-lane voice construction.
@@ -69,19 +70,26 @@ impl<'a> BuildCtx<'a> {
     /// build error: live performance should keep running even if one sample
     /// path is wrong, so this logs a warning and falls back to silence.
     fn load_sample(&mut self, path: &str) -> Result<Arc<SampleData>, String> {
-        if let Some(d) = self.sample_cache.get(path) {
+        // `"bd:3"` やパスをファイルにして読む。見つからなければ無音（警告はエディタに出す。server.rs）
+        let full = match self.samples.resolve(path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("stater: warning: sample '{}': {}", path, e);
+                return Ok(Arc::new(SampleData { samples: vec![], sample_rate: 44100.0 }));
+            }
+        };
+        let key = full.to_string_lossy().into_owned();
+        if let Some(d) = self.sample_cache.get(&key) {
             return Ok(d.clone());
         }
-        let full = self.base_dir.join(path);
-        let full_str = full.to_str().unwrap_or(path).to_string();
-        let data = match crate::wav::load_wav(&full_str).or_else(|_| crate::wav::load_wav(path)) {
+        let data = match crate::wav::load_wav(&key) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("stater: warning: could not load sample '{}': {}", path, e);
                 Arc::new(SampleData { samples: vec![], sample_rate: 44100.0 })
             }
         };
-        self.sample_cache.insert(path.to_string(), data.clone());
+        self.sample_cache.insert(key, data.clone());
         Ok(data)
     }
 }

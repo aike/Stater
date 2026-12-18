@@ -50,6 +50,10 @@ cargo run --release -- examples/demo.stater --no-status
 | `⌘M` / `⌘⇧M` | カーソルのあるレーンをミュート／ソロ（20ms のフェード） |
 | `⌘1`〜`⌘9` | n 番目のステートへ次の小節で切り替え（ヘッダのステートを ⌘+クリックでも同じ） |
 | `⌘.` / `⌘⇧.` | 停止（hush） / 残響も含めて即時停止（panic） |
+| `⌘=` / `⌘-` / `⌘0` | 文字を大きく／小さく／元に戻す |
+| `⌃⌘F` / `⌘⇧F` | フルスクリーン／演奏モード（フルスクリーン、文字を大きく、コンソールを隠し、カーソル行を強調） |
+
+保存していない変更は、3 秒ごとにファイルの隣の `.<名前>.autosave` に自動保存される。保存せずに終了した場合は、次にそのファイルを開いたときに復元するか尋ねる。
 
 ノブ：数値を書く場所に `knob(値, 最小..最大, exp)` と書く（例：`cutoff: knob(800, 100..5000, exp)`）。一度評価すれば、回すとすぐ音が変わり、値はテキストに書き戻される。リズムは `pattern: beat("x.x. x.xX")` と書くと TR-606 のようなボタンの列になる（クリックでオン／オフ、Shift+クリックでアクセント）。`docs/language.md` §6.1 と `examples/knobs.stater` を参照。ノブ・ボタン・メーター・バス・ステートの遷移をまとめて試すには `examples/showcase.stater`。
 
@@ -59,6 +63,18 @@ cargo run --release -- examples/demo.stater --no-status
 
 構文エラーは入力中に波線で示される。左端の帯はブロックの状態（緑：反映済み、黄の点滅：ループの終わりで反映待ち、
 赤：エラー、灰：ミュート中のレーン、縞：評価後に変更あり）を表す。
+
+## サンプル（Dirt-Samples）
+
+`sample("bd:3")` と書くと、TidalCycles と同じく `bd` フォルダの 4 番目（0 から、ファイル名の順）のファイルが鳴る。`sample("dirt/sn:1")` のようにサンプル集の名前も書ける。`.wav` で終わるパスは今までどおり使える。TidalCycles の Dirt-Samples（約 230MB。このリポジトリには含めない）は次のコマンドで入れる。
+
+```sh
+stater samples install dirt   # または: cargo run --release -p stater -- samples install dirt
+stater samples list           # 探すサンプル集の一覧（探す順）
+stater samples list dirt      # フォルダとファイル数
+```
+
+探す順番は次のとおり：文書の `samples: "./kit", ...`、環境変数 `STATER_SAMPLES`（`:` 区切り）、標準の置き場所（macOS では `~/Library/Application Support/Stater/samples/`。`install` はここに入れる）、SuperCollider に SuperDirt があればその Dirt-Samples。`docs/language.md` §5.3.1 と `examples/dirt.stater` を参照。
 
 ## プロジェクト構成
 

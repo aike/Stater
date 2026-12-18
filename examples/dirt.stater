@@ -1,0 +1,71 @@
+// dirt — TidalCycles の Dirt-Samples を使うサンプル
+//
+// 準備（1 回だけ）：ターミナルで
+//   stater samples install dirt
+// を実行する（約 230MB）。SuperCollider で SuperDirt を入れてあれば不要
+//
+// sample("フォルダ:番号") でサンプルを選ぶ。番号を変えて ⌘↵ で評価すると、ループの終わりで切り替わる
+// 使えるフォルダは `stater samples list dirt` で見られる（bd, sn, hh, cp, arpy, jvbass, ...）
+
+tempo: 118
+entry: beat
+
+bus room {
+    fx.reverb(size: 0.7, damp: 0.5, mix: 1.0) |> out
+}
+
+state beat {
+    loop_bars: 2
+
+    lane kick {
+        pattern: beat("X... ..x. X... x...")
+        rate: 1/16
+        voice { sample("bd:3") |> gain(knob(0.4)) |> meter.level() |> out }
+    }
+
+    lane snare {
+        pattern: beat(".... X... .... X...")
+        rate: 1/16
+        voice { sample("sn:2") |> gain(knob(0.3)) |> send(room, 0.2) |> meter.level() |> out }
+    }
+
+    lane hats {
+        pattern: beat("x.x. x.xX x.x. xxx.")
+        rate: 1/16
+        voice { sample("hh:7") |> filter.highpass(cutoff: knob(4000, 1000..10000, exp)) |> gain(knob(0.2)) |> out }
+    }
+
+    on loop_count >= 4 => goto(melody)
+}
+
+state melody {
+    loop_bars: 2
+
+    lane kick {
+        pattern: beat("X... ..x. X... x...")
+        rate: 1/16
+        voice { sample("bd:3") |> gain(0.4) |> out }
+    }
+
+    lane clap {
+        pattern: beat(".... X... .... X..x")
+        rate: 1/16
+        voice { sample("cp:0") |> gain(0.25) |> send(room, 0.4) |> out }
+    }
+
+    // ベース：jvbass のフォルダの音を番号で選ぶ
+    lane bass {
+        pattern: beat("x..x ..x. x... ..x.")
+        rate: 1/16
+        voice { sample("jvbass:0") |> filter.lowpass(cutoff: knob(1200, 200..6000, exp)) |> gain(0.25) |> meter.scope() |> out }
+    }
+
+    // arpy：rate でピッチを変える
+    lane arp {
+        pattern: beat("x.x. .x.x x.x. .x..")
+        rate: 1/16
+        voice { sample("arpy:4", rate: knob(1, 0.5..2, exp)) |> gain(0.15) |> send(room, 0.5) |> out }
+    }
+
+    on loop_count >= 4 => fadeto(beat, 2bars)
+}
