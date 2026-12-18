@@ -4,6 +4,8 @@ Stater 用のライブコーディングエディタ（Tauri + CodeMirror 6）�
 
 ## 開発
 
+リポジトリルートの `./run.sh [file.stater]` で、エンジンとエディタをまとめて起動できる（既定は `examples/demo.stater`）。個別に起動する場合：
+
 ```sh
 cd editor
 npm install

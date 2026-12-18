@@ -31,6 +31,12 @@ fn last_file_store(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command]
 fn get_last_file(app: AppHandle) -> Result<Option<String>, String> {
+    // run.sh などから開くファイルを指定された場合は、前回のファイルより優先する
+    if let Ok(p) = std::env::var("LCEDITOR_OPEN") {
+        if !p.trim().is_empty() {
+            return Ok(Some(p));
+        }
+    }
     let store = last_file_store(&app)?;
     match fs::read_to_string(store) {
         Ok(s) if !s.trim().is_empty() => Ok(Some(s.trim().to_string())),
