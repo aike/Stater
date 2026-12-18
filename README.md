@@ -58,7 +58,7 @@ Knobs: write `knob(value, min..max, exp)` wherever a number goes (e.g. `cutoff: 
 
 The header lists the states (with any pending transition and the bars left until it), tempo, bar within the loop, `loop_count` and a master meter, plus the lanes of the playing state and the buses, each with a level meter (M / S buttons mute / solo). Beat dots and the playing step of each `beat(...)` row follow the engine's clock.
 
-Meters: put `meter.level()`, `meter.scope()` or `meter.spectrum()` anywhere in a pipeline (e.g. `osc.saw() |> meter.scope() |> filter.lowpass() |> out`); the editor draws a live meter in its place. See `docs/language.md` §6.2.
+Meters: put `meter.level()`, `meter.scope()` or `meter.spectrum()` anywhere in a pipeline (e.g. `osc.saw() |> meter.scope() |> filter.lowpass() |> out`); the editor draws a live meter in its place. Put `|> meter.keys()` after a lane's pattern (`pattern: seq(a4, e5, c5) |> meter.keys()`) to see the notes it plays light up on a small keyboard. See `docs/language.md` §6.2.
 
 Syntax errors are underlined while you type. The bar on the left shows each block's state (green: applied,
 blinking yellow: waiting for the loop end, red: error, grey: muted lane, striped: edited since it was evaluated).

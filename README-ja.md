@@ -59,7 +59,7 @@ cargo run --release -- examples/demo.stater --no-status
 
 上部のヘッダには、ステートの一覧（予約中の遷移とその残り小節数を含む）、テンポ・ループ内の小節・`loop_count`・全体のメーター、再生中のステートのレーンとバスの一覧（レベルメーター付き。M / S でミュート／ソロ）が出る。小節の中の拍の点と、`beat(...)` のボタン列の再生位置は、エンジンの時計に合わせて動く。
 
-メーター：パイプラインの好きな位置に `meter.level()`・`meter.scope()`・`meter.spectrum()` を書くと（例：`osc.saw() |> meter.scope() |> filter.lowpass() |> out`）、エディタがその場所にメーターを描く。`docs/language.md` §6.2 を参照。
+メーター：パイプラインの好きな位置に `meter.level()`・`meter.scope()`・`meter.spectrum()` を書くと（例：`osc.saw() |> meter.scope() |> filter.lowpass() |> out`）、エディタがその場所にメーターを描く。レーンのパターンの後ろに `|> meter.keys()` を付けると（`pattern: seq(a4, e5, c5) |> meter.keys()`）、鳴っている音が小さな鍵盤で光る。`docs/language.md` §6.2 を参照。
 
 構文エラーは入力中に波線で示される。左端の帯はブロックの状態（緑：反映済み、黄の点滅：ループの終わりで反映待ち、
 赤：エラー、灰：ミュート中のレーン、縞：評価後に変更あり）を表す。

@@ -162,7 +162,7 @@ export class LcpEngine {
     const controls = this.convertControls(res.controls ?? [], v);
     const meters: InlineMeter[] = [];
     for (const m of res.meters ?? []) {
-      if (m.placement !== "replace" || !m.range || !["level", "scope", "spectrum"].includes(m.kind)) continue;
+      if (m.placement !== "replace" || !m.range || !["level", "scope", "spectrum", "keys"].includes(m.kind)) continue;
       const r = this.versions.rangeToCurrent(m.range, v, this.encoding);
       if (r) meters.push({ id: m.id, kind: m.kind, from: r.from, to: r.to });
     }

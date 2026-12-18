@@ -13,6 +13,8 @@ pub enum TapKind {
     Level,
     Scope,
     Spectrum,
+    /// `pattern: ... |> meter.keys()`：鳴らした音（レーンのボイス管理が書き込む）
+    Keys,
 }
 
 impl TapKind {
@@ -21,6 +23,7 @@ impl TapKind {
             "level" => Some(TapKind::Level),
             "scope" => Some(TapKind::Scope),
             "spectrum" => Some(TapKind::Spectrum),
+            "keys" => Some(TapKind::Keys),
             _ => None,
         }
     }
@@ -30,6 +33,7 @@ impl TapKind {
             TapKind::Level => "level",
             TapKind::Scope => "scope",
             TapKind::Spectrum => "spectrum",
+            TapKind::Keys => "keys",
         }
     }
 }
@@ -51,6 +55,20 @@ struct TapData {
     /// 直近のサンプル（スコープとスペクトラム用）
     ring: Vec<Stereo>,
     pos: usize,
+    keys: KeysData,
+}
+
+/// 鍵盤の状態。明るさは前に送ってから一番明るかった値（短い音も 1 回は送る）
+#[derive(Debug, Default)]
+struct KeysData {
+    lo: i32,
+    /// 鍵盤ごとの明るさ（0〜1）
+    level: Vec<f32>,
+    /// 範囲の外（下・上）で鳴った音の明るさ
+    below: f32,
+    above: f32,
+    /// パターンに出てくる音の印
+    dots: Vec<bool>,
 }
 
 #[derive(Debug)]
@@ -61,8 +79,39 @@ pub struct MeterTap {
 
 impl MeterTap {
     pub fn new(kind: TapKind) -> Self {
-        let ring = if kind == TapKind::Level { Vec::new() } else { vec![(0.0, 0.0); RING_LEN] };
-        MeterTap { kind, data: Mutex::new(TapData { acc: (0.0, 0.0), peak: [0.0; 2], sumsq: [0.0; 2], n: 0, ring, pos: 0 }) }
+        let ring = if matches!(kind, TapKind::Scope | TapKind::Spectrum) { vec![(0.0, 0.0); RING_LEN] } else { Vec::new() };
+        MeterTap { kind, data: Mutex::new(TapData { acc: (0.0, 0.0), peak: [0.0; 2], sumsq: [0.0; 2], n: 0, ring, pos: 0, keys: KeysData::default() }) }
+    }
+
+    /// 鍵盤の範囲とパターンの音の印を決める（レーンを作るとき）
+    pub fn set_keys_range(&self, lo: i32, hi: i32, notes: &[i32]) {
+        let Ok(mut d) = self.data.lock() else { return };
+        let n = (hi - lo + 1).max(0) as usize;
+        let mut dots = vec![false; n];
+        for m in notes {
+            if (lo..=hi).contains(m) {
+                dots[(m - lo) as usize] = true;
+            }
+        }
+        d.keys = KeysData { lo, level: vec![0.0; n], below: 0.0, above: 0.0, dots };
+    }
+
+    /// 鳴っている音を書き込む（(MIDI 番号, 明るさ) の列。前に送ってからの最大を残す）
+    pub fn add_keys(&self, notes: &[(i32, f32)]) {
+        let Ok(mut d) = self.data.lock() else { return };
+        let k = &mut d.keys;
+        let n = k.level.len() as i32;
+        for &(m, v) in notes {
+            let i = m - k.lo;
+            if i < 0 {
+                k.below = k.below.max(v);
+            } else if i >= n {
+                k.above = k.above.max(v);
+            } else {
+                let l = &mut k.level[i as usize];
+                *l = l.max(v);
+            }
+        }
     }
 
     pub fn add(&self, s: Stereo) {
@@ -92,6 +141,19 @@ impl MeterTap {
     pub fn take(&self, sample_rate: f64) -> Vec<f32> {
         let Ok(mut d) = self.data.lock() else { return vec![] };
         match self.kind {
+            // `[最低音の MIDI 番号, 鍵盤の数, 範囲より下, 範囲より上, 明るさ × 数, 印 × 数]`
+            TapKind::Keys => {
+                let k = &mut d.keys;
+                let n = k.level.len();
+                let mut out = Vec::with_capacity(4 + 2 * n);
+                out.extend([k.lo as f32, n as f32, k.below, k.above]);
+                out.extend_from_slice(&k.level);
+                out.extend(k.dots.iter().map(|b| if *b { 1.0 } else { 0.0 }));
+                k.level.iter_mut().for_each(|v| *v = 0.0);
+                k.below = 0.0;
+                k.above = 0.0;
+                out
+            }
             TapKind::Level => {
                 let n = d.n.max(1) as f64;
                 let out = vec![(d.sumsq[0] / n).sqrt() as f32, d.peak[0], (d.sumsq[1] / n).sqrt() as f32, d.peak[1]];

@@ -256,7 +256,7 @@ impl Server {
                         "positionEncoding": "utf-8",
                         "capabilities": {
                             "analyze": true, "blocks": true, "controls": true, "controlFeedback": false,
-                            "meters": ["level", "scope", "spectrum"], "highlights": false, "completion": false, "hover": false, "inlineValues": false,
+                            "meters": ["level", "scope", "spectrum", "keys"], "highlights": false, "completion": false, "hover": false, "inlineValues": false,
                             // 反映のタイミングは言語の規則で決まる（再生中のステートの構造変更はループの終わり、on 節は小節頭）
                             "quantize": [],
                             "commands": true, "mute": true,

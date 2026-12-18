@@ -248,9 +248,12 @@ pub fn analyze(src: &str) -> Analysis {
         let decl = match parse_source_spanned(slice) {
             Ok(p) => match extract(item.kind, p) {
                 Some(mut d) => {
-                    let mut ctx = KnobCtx { block_id: &id, offset: item.start, controls: &mut controls, meters: Vec::new(), errors: Vec::new() };
+                    let mut ctx = KnobCtx { block_id: &id, offset: item.start, controls: &mut controls, meters: Vec::new(), errors: Vec::new(), warnings: Vec::new() };
                     ctx.visit(&mut d, &mut lanes);
                     meters = std::mem::take(&mut ctx.meters);
+                    for (span, message) in std::mem::take(&mut ctx.warnings) {
+                        diagnostics.push(Diag { severity: Severity::Warning, start: span.start, end: span.end, message, block_id: Some(id.clone()) });
+                    }
                     if ctx.errors.is_empty() {
                         Some(d)
                     } else {
@@ -329,6 +332,7 @@ struct KnobCtx<'a> {
     controls: &'a mut Vec<ControlInfo>,
     meters: Vec<MeterInfo>,
     errors: Vec<(Span, String)>,
+    warnings: Vec<(Span, String)>,
 }
 
 impl KnobCtx<'_> {
@@ -341,8 +345,9 @@ impl KnobCtx<'_> {
                     lanes.push(LaneInfo { id: prefix.clone(), name: lane.name.clone(), start: lane.span.start, end: lane.span.end });
                     match &mut lane.kind {
                         LaneKind::Continuous(p) => self.pipeline(p, &prefix),
-                        LaneKind::Triggered { pattern, voice, .. } => {
+                        LaneKind::Triggered { pattern, voice, keys, .. } => {
                             self.pattern(pattern, &prefix, &lane.name);
+                            self.keys(pattern, keys, &prefix);
                             self.pipeline(voice, &prefix);
                         }
                         // 呼び出し側の引数のノブは、このステートのもの（ID は `ステート.レーン.引数`）
@@ -376,8 +381,9 @@ impl KnobCtx<'_> {
                 }
                 match &mut d.body {
                     LaneKind::Continuous(p) => self.pipeline(p, &prefix),
-                    LaneKind::Triggered { pattern, voice, .. } => {
+                    LaneKind::Triggered { pattern, voice, keys, .. } => {
                         self.pattern(pattern, &prefix, &d.name);
+                        self.keys(pattern, keys, &prefix);
                         self.pipeline(voice, &prefix);
                     }
                     LaneKind::Use(_) => {}
@@ -385,6 +391,24 @@ impl KnobCtx<'_> {
             }
             ItemDecl::Let(l) => self.forbid(&mut l.value, "knob() cannot be used in let; write it where the value is used"),
             ItemDecl::Tempo(_) | ItemDecl::Entry(_) | ItemDecl::Samples(_) => {}
+        }
+    }
+
+    /// `pattern: ... |> meter.keys()`：メーターとして ID を付ける。音の高さのないパターンなら警告
+    fn keys(&mut self, pattern: &PatternExpr, keys: &mut Option<NodeExpr>, prefix: &str) {
+        let Some(n) = keys else { return };
+        self.node(n, prefix);
+        fn pitched(p: &PatternExpr) -> Option<bool> {
+            match p {
+                // def の引数で渡すパターン（仮の空の seq）は分からない
+                PatternExpr::Seq(t) if t.is_empty() => None,
+                PatternExpr::Seq(t) | PatternExpr::Choice(t) => Some(t.iter().any(|t| matches!(t, PatternToken::Pitch(_)))),
+                PatternExpr::Prob(_, inner) => pitched(inner),
+                PatternExpr::Euclidean { .. } | PatternExpr::Beat(_) => Some(false),
+            }
+        }
+        if pitched(pattern) == Some(false) {
+            self.warnings.push((n.span, "meter.keys(): this pattern has no notes (pitches), so the keyboard stays empty".into()));
         }
     }
 

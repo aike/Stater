@@ -371,6 +371,7 @@ fn build_builtin_node(n: &NodeExpr, env: &Env, ctx: &mut BuildCtx) -> Result<Box
         }
         (Some("synth"), "va") => build_synth_va(n, env, ctx),
         (Some("synth"), other) => Err(format!("unknown synth.{} (only synth.va for now; line {})", other, n.line)),
+        (Some("meter"), "keys") => Err(format!("meter.keys() goes after the pattern: 'pattern: seq(...) |> meter.keys()' (line {})", n.line)),
         (Some("meter"), kind) => {
             if crate::dsp::meter::TapKind::from_name(kind).is_none() {
                 return Err(format!("unknown meter.{} (expected level, scope or spectrum; line {})", kind, n.line));

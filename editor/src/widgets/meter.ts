@@ -9,7 +9,7 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 
 export interface InlineMeter {
   id: string;
-  kind: "level" | "scope" | "spectrum";
+  kind: "level" | "scope" | "spectrum" | "keys";
   from: number;
   to: number;
 }
@@ -35,6 +35,7 @@ const SIZE: Record<InlineMeter["kind"], [number, number]> = {
   level: [48, 10],
   scope: [120, 22],
   spectrum: [120, 22],
+  keys: [140, 20],
 };
 
 class MeterWidget extends WidgetType {
@@ -157,6 +158,9 @@ export function paintMeters(root: HTMLElement, now: number) {
       case "spectrum":
         drawSpectrum(ctx, w, h, data);
         break;
+      case "keys":
+        drawKeys(ctx, w, h, data, c.dataset.meterId!, now);
+        break;
     }
   });
 }
@@ -212,5 +216,88 @@ function drawSpectrum(ctx: CanvasRenderingContext2D, w: number, h: number, d: Fl
     // -72〜0 dB を高さに
     const v = Math.min(1, Math.max(0, (d[i] + 72) / 72));
     ctx.fillRect(i * bw, h - v * h, Math.max(1, bw - 1), v * h);
+  }
+}
+
+// ---- 鍵盤（meter.keys。値は [最低音, 数, 範囲より下, 範囲より上, 明るさ × 数, 印 × 数]） ----
+
+const BLACK = new Set([1, 3, 6, 8, 10]);
+/** 表示上の明るさ（届いた値から、なめらかに暗くする） */
+const keyGlow = new Map<string, { v: Float32Array; at: number }>();
+
+export function keyLayout(lo: number, n: number, w: number) {
+  const whites: number[] = [];
+  for (let m = lo; m < lo + n; m++) if (!BLACK.has(((m % 12) + 12) % 12)) whites.push(m);
+  const ww = w / Math.max(1, whites.length);
+  const bw = ww * 0.62;
+  const rect = (m: number): { x: number; w: number; black: boolean } => {
+    const black = BLACK.has(((m % 12) + 12) % 12);
+    if (!black) return { x: whites.indexOf(m) * ww, w: ww, black };
+    // 黒鍵は、すぐ下の白鍵の右端にまたがる
+    const below = whites.indexOf(m - 1);
+    return { x: (below + 1) * ww - bw / 2, w: bw, black };
+  };
+  return { rect, ww };
+}
+
+function drawKeys(ctx: CanvasRenderingContext2D, w: number, h: number, d: Float32Array, id: string, now: number) {
+  const lo = d[0] ?? 0;
+  const n = d[1] ?? 0;
+  if (n <= 0) {
+    ctx.fillStyle = "#5c6370";
+    ctx.font = `${Math.round(h * 0.5)}px -apple-system, sans-serif`;
+    ctx.textBaseline = "middle";
+    ctx.fillText("no notes", 4, h / 2);
+    return;
+  }
+  // 明るさ：新しい値と、前の表示を 90ms で暗くした値の大きい方
+  let g = keyGlow.get(id);
+  if (!g || g.v.length !== n + 2) g = { v: new Float32Array(n + 2), at: now };
+  const k = Math.exp(-Math.max(0, now - g.at) / 90);
+  for (let i = 0; i < n; i++) g.v[i] = Math.max(d[4 + i] ?? 0, g.v[i] * k);
+  g.v[n] = Math.max(d[2] ?? 0, g.v[n] * k);
+  g.v[n + 1] = Math.max(d[3] ?? 0, g.v[n + 1] * k);
+  g.at = now;
+  keyGlow.set(id, g);
+
+  const arrow = h * 0.35; // 範囲の外を知らせる矢印の幅
+  const x0 = arrow;
+  const kw = w - 2 * arrow;
+  const { rect } = keyLayout(lo, n, kw);
+  const lit = (v: number, black: boolean) =>
+    v > 0.01 ? `rgba(97, 175, 239, ${0.35 + 0.65 * Math.min(1, v)})` : black ? "#2a2e36" : "#c9cdd4";
+  const bh = h * 0.6;
+  // 白鍵 → 黒鍵の順に描く
+  for (const black of [false, true]) {
+    for (let i = 0; i < n; i++) {
+      const r = rect(lo + i);
+      if (r.black !== black) continue;
+      const x = x0 + r.x;
+      const kh = black ? bh : h;
+      ctx.fillStyle = black ? "#1c1f26" : "#1c1f26";
+      ctx.fillRect(x, 0, r.w, kh);
+      ctx.fillStyle = lit(g.v[i], black);
+      ctx.fillRect(x + 0.5 * devicePixelRatio, 0, r.w - 1 * devicePixelRatio, kh - (black ? 1 : 0));
+      // パターンに出てくる音の印
+      if ((d[4 + n + i] ?? 0) > 0.5) {
+        ctx.fillStyle = g.v[i] > 0.01 ? "#ffffff" : black ? "#d19a66" : "#c0782f";
+        const dr = Math.max(1.2, Math.min(r.w, h) * 0.16);
+        ctx.beginPath();
+        ctx.arc(x + r.w / 2, kh - dr * 2, dr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  // 範囲の外（下・上）
+  for (const [v, left] of [[g.v[n], true], [g.v[n + 1], false]] as [number, boolean][]) {
+    ctx.fillStyle = v > 0.01 ? `rgba(97, 175, 239, ${0.35 + 0.65 * Math.min(1, v)})` : "#3e4451";
+    ctx.beginPath();
+    const xa = left ? arrow * 0.15 : w - arrow * 0.15;
+    const xb = left ? arrow * 0.85 : w - arrow * 0.85;
+    ctx.moveTo(xa, h / 2);
+    ctx.lineTo(xb, h * 0.25);
+    ctx.lineTo(xb, h * 0.75);
+    ctx.closePath();
+    ctx.fill();
   }
 }

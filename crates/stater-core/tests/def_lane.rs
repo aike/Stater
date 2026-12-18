@@ -55,7 +55,7 @@ fn def_blocks_are_definitions_and_states_expand() {
     assert_eq!(bass.name, "bass");
     assert_eq!(bass.from_def.as_deref(), Some("bassline"));
     match &bass.kind {
-        LaneKind::Triggered { pattern: PatternExpr::Seq(steps), rate, opts, voice } => {
+        LaneKind::Triggered { pattern: PatternExpr::Seq(steps), rate, opts, voice, .. } => {
             assert_eq!(steps.len(), 2);
             assert_eq!(*rate, (1, 16));
             assert!(opts.mono);

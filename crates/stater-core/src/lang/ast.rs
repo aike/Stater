@@ -216,6 +216,8 @@ pub enum LaneKind {
         /// `poly:` `mono:` `glide:` `gate:`（ボイスの管理。language.md §5.1.3）
         opts: VoiceOpts,
         voice: Pipeline,
+        /// `pattern: ... |> meter.keys()`：鳴らした音を鍵盤で見せる（language.md §6.2）
+        keys: Option<NodeExpr>,
     },
     /// `def lane` の呼び出し（展開前）。展開すると Continuous か Triggered になる
     Use(DefUse),

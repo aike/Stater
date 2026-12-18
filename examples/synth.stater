@@ -17,6 +17,8 @@
 //   mono: true    1 音ずつ。押したまま次の音へ（レガート）
 //   glide: 0.08   mono のとき、前の音の高さから滑らかに移る秒数
 //
+// meter.keys()  pattern の後ろに付けると、鳴っている音を鍵盤で光らせる（点はパターンに出てくる音）
+//
 // 和音の書き方はまだない。gate を長くして音を重ねると和音になる（dawn と pulse の pad）
 //
 // def lane 名前(引数 = 既定値, ...) { レーンの本体 }   レーンのひな形（language.md §4.5）
@@ -29,7 +31,7 @@ entry: dawn
 
 // mono のベース。pulse と bloom で、音とリズムを変えて使う
 def lane bassline(notes = seq(a1, ~, a1, a2, ~, a1, ~, g1, f1, ~, f1, f2, ~, g1, ~, g2), step = 1/8, cutoff = 160) {
-    pattern: notes
+    pattern: notes |> meter.keys()
     rate: step
     mono: true
     glide: 0.05
@@ -51,7 +53,7 @@ state dawn {
     loop_bars: 8
 
     lane pad {
-        pattern: seq(a2, e3, c4, ~, g3, ~, ~, ~, f2, c3, a3, ~, e4, ~, ~, ~)
+        pattern: seq(a2, e3, c4, ~, g3, ~, ~, ~, f2, c3, a3, ~, e4, ~, ~, ~) |> meter.keys()
         rate: 1/4
         poly: 12
         gate: 5
@@ -88,7 +90,7 @@ state pulse {
     }
 
     lane arp {
-        pattern: seq(a4, e5, c5, e5, a4, e5, c5, e5, f4, c5, a4, c5, g4, d5, b4, d5)
+        pattern: seq(a4, e5, c5, e5, a4, e5, c5, e5, f4, c5, a4, c5, g4, d5, b4, d5) |> meter.keys()
         rate: 1/16
         gate: 0.5
         voice {
@@ -120,7 +122,7 @@ state bloom {
 
     lane lead {
         pattern: seq(e4, ~, ~, ~, g4, ~, a4, ~, c5, ~, ~, ~, b4, ~, g4, ~,
-                     a4, ~, ~, ~, ~, ~, ~, ~, e4, ~, ~, ~, d4, ~, ~, ~)
+                     a4, ~, ~, ~, ~, ~, ~, ~, e4, ~, ~, ~, d4, ~, ~, ~) |> meter.keys()
         rate: 1/8
         mono: true
         glide: 0.15

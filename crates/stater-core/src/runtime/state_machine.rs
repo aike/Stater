@@ -44,6 +44,10 @@ pub struct TriggeredLaneState {
     pub old_fx: Vec<Box<SynthFx>>,
     /// mono のレーンで、最後に鳴らした音の高さ（グライドの始まり）
     pub last_hz: Option<f64>,
+    /// `pattern: ... |> meter.keys()` の書き込み先
+    pub keys: Option<Box<KeysView>>,
+    /// このレーンが鳴らしたサンプル数（ボイスの鍵盤を押している長さを測る）
+    pub clock: u64,
     /// beat のレーンで、ボイスが `vel` を使っていなければ、ステップの強さ（`x` 0.7 / `X` 1.0）を自動で掛ける
     pub auto_vel: bool,
 }
@@ -55,6 +59,79 @@ pub struct Voice {
     pub gain: f32,
     /// ボイスを止めるときのフェード（1.0 から 0 へ。止めていなければ None）
     pub fade: Option<f32>,
+    /// 鍵盤の表示用：音の高さ、強さ、鍵盤を離す時刻（レーンの clock）、出力の大きさ、離したときの大きさ
+    pub midi: Option<i32>,
+    pub vel: f32,
+    pub held_until: u64,
+    pub env: f32,
+    pub rel_ref: f32,
+}
+
+impl Voice {
+    fn new(chain: Chain, gain: f32) -> Self {
+        Voice { chain, gain, fade: None, midi: None, vel: 1.0, held_until: 0, env: 0.0, rel_ref: 0.0 }
+    }
+}
+
+/// `meter.keys()` へ書き込む（前に送ってからの最大を貯め、ときどきまとめてタップへ渡す）
+pub struct KeysView {
+    tap: Arc<crate::dsp::meter::MeterTap>,
+    acc: Vec<(i32, f32)>,
+    since_flush: u32,
+}
+
+impl KeysView {
+    fn note(&mut self, midi: i32, v: f32) {
+        match self.acc.iter_mut().find(|(m, _)| *m == midi) {
+            Some(e) => e.1 = e.1.max(v),
+            None => self.acc.push((midi, v)),
+        }
+    }
+    fn tick(&mut self) {
+        self.since_flush += 1;
+        if self.since_flush >= 128 {
+            self.since_flush = 0;
+            if !self.acc.is_empty() {
+                self.tap.add_keys(&self.acc);
+                self.acc.clear();
+            }
+        }
+    }
+}
+
+/// 鍵盤の範囲：`range:` があればそれ、なければパターンの音を含むオクターブ（1〜4 オクターブ）
+fn keys_range(pattern: &PatternExpr, node: &NodeExpr) -> (i32, i32, Vec<i32>) {
+    fn notes(p: &PatternExpr, out: &mut Vec<i32>) {
+        match p {
+            PatternExpr::Seq(t) | PatternExpr::Choice(t) => out.extend(t.iter().filter_map(|t| match t {
+                PatternToken::Pitch(p) => Some(p.midi),
+                _ => None,
+            })),
+            PatternExpr::Prob(_, inner) => notes(inner, out),
+            _ => {}
+        }
+    }
+    let mut ns = Vec::new();
+    notes(pattern, &mut ns);
+    let range = node.args.iter().find_map(|a| match a {
+        Arg::Named(k, Expr::List(v)) if k == "range" => match v.as_slice() {
+            [Expr::Pitch(a), Expr::Pitch(b)] => Some((a.midi, b.midi)),
+            _ => None,
+        },
+        _ => None,
+    });
+    let (lo, hi) = match range {
+        Some(r) => r,
+        None => match (ns.iter().min(), ns.iter().max()) {
+            (Some(&mn), Some(&mx)) => {
+                let lo = mn - mn.rem_euclid(12);
+                let hi = (mx + 11 - mx.rem_euclid(12)).max(lo + 11).min(lo + 47);
+                (lo, hi)
+            }
+            _ => (0, -1),
+        },
+    };
+    (lo, hi, ns)
 }
 
 /// 同時発音数を超えたボイスや、mono で置き換えるボイスを止めるフェード
@@ -354,6 +431,15 @@ fn collect_meters(program: &Program) -> Vec<(String, crate::dsp::meter::TapKind)
             }
         }
     }
+    for st in &program.states {
+        for lane in &st.lanes {
+            if let LaneKind::Triggered { keys: Some(k), .. } = &lane.kind {
+                if !k.tag.is_empty() {
+                    out.push((k.tag.clone(), TapKind::Keys));
+                }
+            }
+        }
+    }
     out
 }
 
@@ -489,7 +575,7 @@ fn build_one_lane(
             let chain = graph::build_pipeline(pipeline, globals, build_ctx)?;
             Ok(LaneRuntime::Continuous(chain))
         }
-        LaneKind::Triggered { pattern, rate, opts, voice } => {
+        LaneKind::Triggered { pattern, rate, opts, voice, keys } => {
             let compiled = CompiledPattern::compile(pattern, globals);
             let mut fx_env = globals.clone();
             fx_env.insert("note".to_string(), EnvVal::Pitch(Pitch { midi: 60 }));
@@ -514,6 +600,15 @@ fn build_one_lane(
                 fx_fp,
                 old_fx: vec![],
                 last_hz: None,
+                keys: keys.as_ref().and_then(|k| match globals.get(&graph::meter_key(&k.tag)) {
+                    Some(EnvVal::Meter(tap)) => {
+                        let (lo, hi, notes) = keys_range(pattern, k);
+                        tap.set_keys_range(lo, hi, &notes);
+                        Some(Box::new(KeysView { tap: tap.clone(), acc: Vec::new(), since_flush: 0 }))
+                    }
+                    _ => None,
+                }),
+                clock: 0,
                 auto_vel,
             }))
         }
@@ -589,6 +684,7 @@ fn rebuild_instance_lanes(
                         t.voices.append(&mut old.voices);
                         t.old_fx.append(&mut old.old_fx);
                         t.last_hz = old.last_hz;
+                        t.clock = old.clock;
                         match old.fx.take() {
                             Some(f) if t.fx.is_some() && old.fx_fp == t.fx_fp => t.fx = Some(f),
                             Some(f) if f.tail_active() => t.old_fx.push(f),
@@ -685,14 +781,32 @@ fn process_instance(
                                 PatternToken::Rest => unreachable!(),
                             }
                             let gate = (t.step_samples * t.opts.gate).max(1.0) as u64;
+                            let midi = match tok {
+                                PatternToken::Pitch(p) => Some(p.midi),
+                                _ => None,
+                            };
+                            let vel = match tok {
+                                PatternToken::Num(v) => v as f32,
+                                _ => 1.0,
+                            };
                             let hz = match tok {
                                 PatternToken::Pitch(p) => Some(p.hz()),
                                 _ => None,
                             };
                             // mono：押したままの前の音があれば、それに次の音を渡す（レガート）
+                            let clock = t.clock;
                             let handed = t.opts.mono
                                 && hz.is_some_and(|hz| {
-                                    t.voices.iter_mut().rev().find(|v| v.fade.is_none()).is_some_and(|v| v.chain.legato(hz, gate, t.opts.glide, sample_rate))
+                                    t.voices.iter_mut().rev().find(|v| v.fade.is_none()).is_some_and(|v| {
+                                        let ok = v.chain.legato(hz, gate, t.opts.glide, sample_rate);
+                                        if ok {
+                                            v.midi = midi;
+                                            v.vel = vel;
+                                            v.held_until = clock + gate;
+                                            v.rel_ref = 0.0;
+                                        }
+                                        ok
+                                    })
                                 });
                             if handed {
                                 t.last_hz = hz;
@@ -729,7 +843,11 @@ fn process_instance(
                                             let drop = t.voices.len() + 1 - cap;
                                             t.voices.drain(..drop);
                                         }
-                                        t.voices.push(Voice { chain, gain: voice_gain, fade: None });
+                                        let mut v = Voice::new(chain, voice_gain);
+                                        v.midi = midi;
+                                        v.vel = vel;
+                                        v.held_until = clock + gate;
+                                        t.voices.push(v);
                                         if hz.is_some() {
                                             t.last_hz = hz;
                                         }
@@ -742,6 +860,11 @@ fn process_instance(
                 }
                 let fade_step = (1.0 / (STEAL_FADE_SECONDS * sample_rate)).min(1.0) as f32;
                 let mut voices_mix: Stereo = (0.0, 0.0);
+                let clock = t.clock;
+                t.clock += 1;
+                let keys = &mut t.keys;
+                // 鍵盤の明るさを追う、出力の大きさの減り方（約 30ms）
+                let env_decay = (-1.0 / (0.03 * sample_rate)).exp() as f32;
                 t.voices.retain_mut(|v| {
                     let sends_before = sends_out.len();
                     let (l, r) = v.chain.process(ctx, (0.0, 0.0), sends_out);
@@ -749,6 +872,24 @@ fn process_instance(
                     if let Some(f) = &mut v.fade {
                         *f -= fade_step;
                         g *= f.max(0.0);
+                    }
+                    // 鍵盤：押している間は強さに応じて明るく、離した後は音が消えるまで薄く
+                    if let (Some(k), Some(m)) = (keys.as_mut(), v.midi) {
+                        let a = l.abs().max(r.abs()) * g;
+                        v.env = a.max(v.env * env_decay);
+                        let b = if v.fade.is_some() {
+                            0.0
+                        } else if clock < v.held_until {
+                            0.55 + 0.45 * v.vel.clamp(0.0, 1.0)
+                        } else {
+                            if v.rel_ref == 0.0 {
+                                v.rel_ref = v.env.max(1e-6);
+                            }
+                            0.4 * (v.env / v.rel_ref).min(1.0)
+                        };
+                        if b > 0.01 {
+                            k.note(m, b);
+                        }
                     }
                     if g != 1.0 {
                         for (_, s) in &mut sends_out[sends_before..] {
@@ -760,6 +901,9 @@ fn process_instance(
                     voices_mix.1 += r * g;
                     !(v.chain.finished() || v.fade.is_some_and(|f| f <= 0.0))
                 });
+                if let Some(k) = &mut t.keys {
+                    k.tick();
+                }
                 // synth.va のディレイとリバーブ（ボイスの合計に）
                 if let Some(fx) = &mut t.fx {
                     voices_mix = fx.process(ctx, voices_mix);

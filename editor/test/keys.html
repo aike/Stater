@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- 鍵盤メーター（meter.keys）の見た目の確認用（エンジン不要）。作り物の値で描く -->
+<html><head><meta charset="UTF-8" /><link rel="stylesheet" href="/src/styles.css" /></head>
+<body><div id="app"><div id="editor"></div></div>
+<script type="module">
+import { createEditor } from "/src/editor.ts";
+import { inlineMeterExtension, setInlineMeters, setInlineMeterData, paintMeters } from "/src/widgets/meter.ts";
+const src = `state pulse {
+    lane arp {
+        pattern: seq(a4, e5, c5, e5, f4, c5, a4, c5) |> meter.keys()
+        rate: 1/16
+        voice { synth.va(preset: pluck) |> out }
+    }
+    lane bass {
+        pattern: seq(a1, ~, a1, a2, ~, g1, f1, ~) |> meter.keys(range: c1..c3)
+        rate: 1/8
+        voice { synth.va(preset: bass) |> out }
+    }
+    lane drums {
+        pattern: beat("x... x...") |> meter.keys()
+        rate: 1/16
+        voice { kick() |> out }
+    }
+}`;
+const view = createEditor({ parent: document.getElementById("editor"), doc: src, keys: [], onUpdate: () => {}, extra: [inlineMeterExtension(() => {})] });
+const at = (s, i = 0) => { let p = -1; for (let k = 0; k <= i; k++) p = src.indexOf(s, p + 1); return p; };
+const m = [];
+for (const [i, id] of [[0, "arp"], [1, "bass"], [2, "drums"]]) { const f = at("|> meter.keys(", i); m.push({ id, kind: "keys", from: f, to: src.indexOf(")", f) + 1 }); }
+view.dispatch({ effects: setInlineMeters.of(m) });
+view.dispatch({ selection: { anchor: src.length } });
+// arp: a4..b5（57+12=69 → c4=60 から 2 オクターブ）。c5 を押し中、e5 がリリース中
+const frame = (lo, n, below, above, lit, dots) => { const d = new Float32Array(4 + 2 * n); d[0] = lo; d[1] = n; d[2] = below; d[3] = above; for (const [k, v] of lit) d[4 + k - lo] = v; for (const k of dots) if (k >= lo && k < lo + n) d[4 + n + k - lo] = 1; return d; };
+setInlineMeterData("arp", frame(60, 24, 0, 0, [[72, 1], [76, 0.3]], [69, 76, 72, 65]));
+setInlineMeterData("bass", frame(24, 25, 0, 0, [[33, 0.8]], [33, 45, 31, 29]));
+setInlineMeterData("drums", frame(0, 0, 0, 0, [], []));
+requestAnimationFrame(() => { paintMeters(view.dom, performance.now()); requestAnimationFrame(() => { paintMeters(view.dom, performance.now()); window.ready = true; }); });
+</script></body></html>

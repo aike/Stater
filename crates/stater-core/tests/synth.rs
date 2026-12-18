@@ -124,3 +124,36 @@ fn synth_example_plays_through_all_states() {
     assert!(max_peak < 0.95, "clipping: {max_peak}");
     assert!(states.starts_with(&["dawn".to_string(), "pulse".to_string(), "bloom".to_string(), "dawn".to_string()]), "{states:?}");
 }
+
+#[test]
+fn synth_example_keys_meters_light_up() {
+    // dawn のパッドと、pulse で展開した def lane bassline の鍵盤（オフライン）
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/synth.stater");
+    let src = std::fs::read_to_string(&path).unwrap();
+    let a = analyze(&src);
+    let ids: Vec<&str> = a.blocks.iter().flat_map(|b| b.meters.iter()).filter(|m| m.kind == "keys").map(|m| m.id.as_str()).collect();
+    assert!(ids.contains(&"dawn.pad.meter.keys") && ids.contains(&"bassline.meter.keys"), "{ids:?}");
+    let mut e = Engine::new_idle(path.parent().unwrap().to_path_buf(), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, &src);
+    let mut lit: std::collections::HashMap<String, f32> = Default::default();
+    for _ in 0..(50.0 * SR) as usize / 256 {
+        for _ in 0..256 {
+            e.process_sample();
+        }
+        for ev in e.drain_events() {
+            if let stater_core::runtime::EngineEvent::Meters { levels, .. } = ev {
+                for (id, v) in levels {
+                    if id.ends_with(".keys") && v.len() > 4 {
+                        let n = v[1] as usize;
+                        let m = v[4..4 + n].iter().cloned().fold(0.0f32, f32::max);
+                        let e = lit.entry(id).or_default();
+                        *e = e.max(m);
+                    }
+                }
+            }
+        }
+    }
+    assert!(lit.get("dawn.pad.meter.keys").is_some_and(|v| *v > 0.9), "{lit:?}");
+    assert!(lit.get("bassline.meter.keys").is_some_and(|v| *v > 0.9), "{lit:?}");
+}

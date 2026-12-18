@@ -246,6 +246,56 @@ impl Parser {
         Ok(DefLaneDecl { name, params, body, bound_settings, span: self.span_from(start) })
     }
 
+    /// `|> meter.keys(range: c2..c5, name: x)`（パターンの後ろ）
+    fn parse_keys_meter(&mut self) -> PResult<NodeExpr> {
+        self.advance(); // |>
+        let start = self.toks[self.pos].start;
+        let line = self.toks[self.pos].line;
+        let ns = self.expect_ident()?;
+        self.expect(Token::Dot)?;
+        let name = self.expect_ident()?;
+        if ns != "meter" || name != "keys" {
+            return Err(self.err(format!("only '|> meter.keys()' can follow a pattern (found {}.{})", ns, name)));
+        }
+        self.expect(Token::LParen)?;
+        let mut args = vec![];
+        while !matches!(self.peek(), Token::RParen) {
+            let key = self.expect_ident()?;
+            self.expect(Token::Colon)?;
+            match key.as_str() {
+                "range" => {
+                    let lo = self.expect_pitch()?;
+                    self.expect(Token::Dot)?;
+                    self.expect(Token::Dot)?;
+                    let hi = self.expect_pitch()?;
+                    if hi.midi < lo.midi {
+                        return Err(self.err("meter.keys range: the second note must be higher"));
+                    }
+                    args.push(Arg::Named(key, Expr::List(vec![Expr::Pitch(lo), Expr::Pitch(hi)])));
+                }
+                "name" => args.push(Arg::Named(key, Expr::Ident(self.expect_ident()?))),
+                other => return Err(self.err(format!("meter.keys has no parameter '{}' (range, name)", other))),
+            }
+            if matches!(self.peek(), Token::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+        Ok(NodeExpr { namespace: Some(ns), name, args, line, span: self.span_from(start), tag: String::new() })
+    }
+
+    fn expect_pitch(&mut self) -> PResult<Pitch> {
+        match self.peek().clone() {
+            Token::Pitch { letter, accidental, octave } => {
+                self.advance();
+                Ok(Pitch { midi: pitch_to_midi(letter, accidental, octave) })
+            }
+            other => Err(self.err(format!("expected a note like c2, found {:?}", other))),
+        }
+    }
+
     /// マクロの引数の値：パターン関数（`seq(...)` など）ならパターン、それ以外は式
     fn parse_def_arg(&mut self) -> PResult<DefArg> {
         let is_pattern = matches!(self.peek(), Token::Ident(n) if matches!(n.as_str(), "seq" | "choice" | "euclidean" | "prob" | "beat"))
@@ -381,6 +431,7 @@ impl Parser {
             self.advance();
             self.expect(Token::Colon)?;
             let pattern = if self.bind_setting("pattern") { PatternExpr::Seq(vec![]) } else { self.parse_pattern_expr()? };
+            let keys = if matches!(self.peek(), Token::Pipe) { Some(self.parse_keys_meter()?) } else { None };
             if !self.check_ident("rate") {
                 return Err(self.err("expected 'rate' after 'pattern' in lane"));
             }
@@ -395,7 +446,7 @@ impl Parser {
             self.expect(Token::LBrace)?;
             let voice = self.parse_pipeline()?;
             self.expect(Token::RBrace)?;
-            LaneKind::Triggered { pattern, rate, opts, voice }
+            LaneKind::Triggered { pattern, rate, opts, voice, keys }
         } else {
             let pipeline = self.parse_pipeline()?;
             LaneKind::Continuous(pipeline)

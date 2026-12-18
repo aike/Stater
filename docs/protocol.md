@@ -490,7 +490,7 @@ osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(
 {
   "id": "drums.level",
   "blockId": "drums",
-  "kind": "level",              // "level" | "scope" | "spectrum" | "value"
+  "kind": "level",              // "level" | "scope" | "spectrum" | "keys" | "value"
   "range": { "from": 200, "to": 209 },
   "placement": "replace",       // "replace"（range を置き換え）| "eol"（行末に表示）
   "channels": 2
@@ -510,7 +510,7 @@ osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(
 `master` という ID は、エンジン全体の出力として予約する。
 
 - **トラックのメーター（拡張、実装済み）**：Stater は、ミキサーのトラック（`mixer: true` のブロック。レーンとバス）ごとに、ブロック ID と同じ ID の `level` メーターを `analyze` の `meters` で報告する。`placement` は `"track"`（本文には描かず、ヘッダなどのトラック表示に付ける）。`master` も報告する。
-- **本文中のメーター（実装済み）**：Stater では、パイプラインの途中に置く素通しのノード `meter.level()`・`meter.scope()`・`meter.spectrum()` がメーターになる（[language.md](./language.md) §6.2）。範囲はノードの呼び出し全体、`placement` は `"replace"`。ID は `<ステート>.<レーン>.meter.<種類>`（バスでは `<バス>.meter.<種類>`）。`name: x` を付けると `<ブロック>.x`。重なったら `~2` などを付ける。voice の中に置いたものは、鳴っているボイスの合計を測る。
+- **本文中のメーター（実装済み）**：Stater では、パイプラインの途中に置く素通しのノード `meter.level()`・`meter.scope()`・`meter.spectrum()` がメーターになる（[language.md](./language.md) §6.2）。範囲はノードの呼び出し全体、`placement` は `"replace"`。ID は `<ステート>.<レーン>.meter.<種類>`（バスでは `<バス>.meter.<種類>`）。`name: x` を付けると `<ブロック>.x`。重なったら `~2` などを付ける。voice の中に置いたものは、鳴っているボイスの合計を測る。`pattern: ... |> meter.keys()` は鳴らした音の鍵盤（kind `"keys"`）で、範囲は `|> meter.keys(...)` 全体、ID は `<ステート>.<レーン>.meter.keys`（`def lane` の中なら `<def名>.meter.keys`）。
 - Stater エンジンは `rate` を無視し、約 30Hz で送る。トラックのメーターの値はフェーダー（ミュート）の後。鳴っていないトラックやメーターは 0 を送る。
 
 ### 11.3 バイナリフレーム
@@ -533,6 +533,7 @@ osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(
 | `level` | `[rms_ch0, peak_ch0, rms_ch1, peak_ch1, …]`（線形振幅） |
 | `scope` | チャンネルごとのサンプル列（例：512 サンプル × ch）。Stater は `[L × 256, R × 256]`。立ち上がりのゼロ交差から取る |
 | `spectrum` | 対数周波数軸の dB 値（例：64 バンド）。Stater は 30Hz〜ナイキストを 64 帯、-90〜0 dBFS（1024 点の FFT、ハン窓。左右の平均） |
+| `keys` | 拡張。鳴っている音の鍵盤。`[最低音の MIDI 番号, 鍵盤の数 n, 範囲より下, 範囲より上, 明るさ × n, 印 × n]`。明るさは 0〜1 で、前に送ってからの最大（一瞬だけ鳴った音も 1 回は届く）。押している間は 0.55〜1（強さで変わる）、離した後は 0.4 から音が消えるまで下がる。印はパターンに出てくる音なら 1。n が 0 なら音の高さのないパターン |
 | `value` | `[値]` |
 
 ---

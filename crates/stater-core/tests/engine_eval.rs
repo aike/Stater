@@ -392,3 +392,69 @@ fn named_samples_resolve_through_samples_setting() {
     // beat の x は 0.7 倍
     assert!((p - 0.35).abs() < 0.03, "peak {p}");
 }
+
+/// (時刻, 値) の列
+fn meter_frames(e: &mut Engine, id: &str, seconds: f64) -> Vec<(f64, Vec<f32>)> {
+    let mut out = Vec::new();
+    for _ in 0..((seconds * SR) as usize / 64) {
+        for _ in 0..64 {
+            e.process_sample();
+        }
+        for ev in e.drain_events() {
+            if let EngineEvent::Meters { time, levels } = ev {
+                for (k, v) in levels {
+                    if k == id {
+                        out.push((time, v));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn keys_meter_shows_held_and_released_notes() {
+    // 1 拍ごとに c4, e4, 休み, g4。gate 0.5 なので、押しているのは各拍の前半だけ
+    let src = "tempo: 120\nstate a {\n loop_bars: 1\n lane l {\n  pattern: seq(c4, e4, ~, g4) |> meter.keys()\n  rate: 1/4\n  gate: 0.5\n  voice { osc.sine(freq: note.hz) |> eg.adsr(a: 0.001, d: 0.01, s: 1, r: 0.05) |> gain(0.1) |> out }\n }\n}\n";
+    let a = analyze(src);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    assert_eq!(a.blocks.iter().flat_map(|b| b.meters.iter()).map(|m| (m.id.as_str(), m.kind.as_str())).collect::<Vec<_>>(), [("a.l.meter.keys", "keys")]);
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, src, 1);
+    let frames = meter_frames(&mut e, "a.l.meter.keys", 2.0);
+    assert!(!frames.is_empty());
+    let (_, v) = &frames[0];
+    // [最低音, 数, 下, 上, 明るさ×12, 印×12]：c4..b4
+    assert_eq!((v[0], v[1]), (60.0, 12.0));
+    assert_eq!(v.len(), 4 + 24);
+    let dots: Vec<usize> = (0..12).filter(|i| v[16 + i] > 0.5).collect();
+    assert_eq!(dots, [0, 4, 7]);
+    let key = |t: f64, k: usize| frames.iter().filter(|(ft, _)| (*ft - t).abs() < 0.06).map(|(_, v)| v[4 + k]).fold(0.0f32, f32::max);
+    assert!(key(0.15, 0) > 0.9, "c4 held");
+    assert!(key(0.65, 4) > 0.9, "e4 held");
+    assert!(key(0.65, 0) < 0.01, "c4 gone");
+    assert!(key(1.25, 4) < 0.01 && key(1.25, 7) < 0.01, "rest");
+    assert!(key(1.65, 7) > 0.9, "g4 held");
+}
+
+#[test]
+fn keys_meter_only_after_a_pattern() {
+    let a = analyze("state a {\n lane l {\n  pattern: beat(\"x...\") |> meter.keys()\n  rate: 1/4\n  voice { osc.sine() |> eg.perc() |> out }\n }\n}\n");
+    assert!(a.diagnostics.iter().any(|d| d.message.contains("has no notes")), "{:?}", a.diagnostics);
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let src = "state a {\n lane l {\n  pattern: seq(c4)\n  rate: 1/4\n  voice { osc.sine() |> meter.keys() |> out }\n }\n}\n";
+    let err = e.apply_eval(&parse_source(src).unwrap(), 1, &[], &[]).unwrap_err();
+    assert!(err.contains("goes after the pattern"), "{err}");
+    assert!(parse_source("state a {\n lane l {\n  pattern: seq(c4) |> meter.level()\n  rate: 1/4\n  voice { osc.sine() |> out }\n }\n}\n").is_err());
+    // range: で範囲を決める
+    let src = "state a {\n loop_bars: 1\n lane l {\n  pattern: seq(c4, c6) |> meter.keys(range: a3..c5)\n  rate: 1/4\n  voice { osc.sine(freq: note.hz) |> eg.perc(decay: 0.3) |> gain(0.1) |> out }\n }\n}\n";
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, src, 2);
+    let frames = meter_frames(&mut e, "a.l.meter.keys", 1.0);
+    let v = &frames.last().unwrap().1;
+    assert_eq!((v[0], v[1]), (57.0, 16.0));
+    // c6 は範囲の上に出る
+    assert!(frames.iter().any(|(_, v)| v[3] > 0.5), "above");
+}
