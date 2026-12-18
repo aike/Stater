@@ -20,6 +20,13 @@ pub enum EnvVal {
     Control(Arc<ControlCell>),
     /// beat のステップ列（`beat_key(id)` の名前で環境に入れる）
     Beat(Arc<BeatCell>),
+    /// 本文中のメーター（`meter_key(id)` の名前で環境に入れる）
+    Meter(Arc<crate::dsp::meter::MeterTap>),
+}
+
+/// メーターのタップを環境に入れるときの名前
+pub fn meter_key(id: &str) -> String {
+    format!("#meter:{}", id)
 }
 
 /// beat のセルを環境に入れるときの名前
@@ -112,7 +119,7 @@ fn try_const_pitch(expr: &Expr, env: &Env) -> Option<Pitch> {
         Expr::Pitch(p) => Some(*p),
         Expr::Ident(name) => match env.get(name)? {
             EnvVal::Pitch(p) => Some(*p),
-            EnvVal::Num(_) | EnvVal::Control(_) | EnvVal::Beat(_) => None,
+            EnvVal::Num(_) | EnvVal::Control(_) | EnvVal::Beat(_) | EnvVal::Meter(_) => None,
         },
         _ => None,
     }
@@ -131,7 +138,7 @@ pub fn try_const(expr: &Expr, env: &Env, tempo: f64) -> Option<f64> {
             EnvVal::Num(v) => Some(*v),
             EnvVal::Pitch(p) => Some(p.hz()),
             EnvVal::Control(c) => Some(c.get() as f64),
-            EnvVal::Beat(_) => None,
+            EnvVal::Beat(_) | EnvVal::Meter(_) => None,
         },
         // 定数しか受け付けない位置では、その時点のノブの値を使う
         // （トリガーレーンのボイスは発音のたびに作られるので、次の音から新しい値になる）
@@ -353,6 +360,16 @@ fn build_builtin_node(n: &NodeExpr, env: &Env, ctx: &mut BuildCtx) -> Result<Box
                 other => return Err(format!("unknown eg.{} (line {})", other, n.line)),
             };
             Ok(Box::new(Eg::new(k)))
+        }
+        (Some("meter"), kind) => {
+            if crate::dsp::meter::TapKind::from_name(kind).is_none() {
+                return Err(format!("unknown meter.{} (expected level, scope or spectrum; line {})", kind, n.line));
+            }
+            let tap = match env.get(&meter_key(&n.tag)) {
+                Some(EnvVal::Meter(t)) => Some(t.clone()),
+                _ => None,
+            };
+            Ok(Box::new(crate::dsp::meter::MeterNode(tap)))
         }
         (Some("fx"), kind) => match kind {
             "reverb" => {

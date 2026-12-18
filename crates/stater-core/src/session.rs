@@ -49,6 +49,20 @@ pub struct Block {
     pub controls: Vec<ControlInfo>,
     /// ブロック内の `sample("...")` のパス（ファイルがあるかの確認用）
     pub samples: Vec<SampleRef>,
+    /// ブロック内のメーター（`meter.level()` など）
+    pub meters: Vec<MeterInfo>,
+}
+
+/// protocol.md §11.1 の Meter（本文中に書いたもの）
+#[derive(Debug, Clone)]
+pub struct MeterInfo {
+    pub id: String,
+    pub block_id: String,
+    /// "level" | "scope" | "spectrum"
+    pub kind: String,
+    /// `meter.level()` 全体
+    pub start: usize,
+    pub end: usize,
 }
 
 /// `sample("パス", ...)` の第 1 引数。位置は文字列リテラル（引用符を含む）
@@ -226,11 +240,13 @@ pub fn analyze(src: &str) -> Analysis {
         let slice = &src[item.start..item.end];
         let mut lanes = Vec::new();
         let mut controls = Vec::new();
+        let mut meters = Vec::new();
         let decl = match parse_source_spanned(slice) {
             Ok(p) => match extract(item.kind, p) {
                 Some(mut d) => {
-                    let mut ctx = KnobCtx { block_id: &id, offset: item.start, controls: &mut controls, errors: Vec::new() };
+                    let mut ctx = KnobCtx { block_id: &id, offset: item.start, controls: &mut controls, meters: Vec::new(), errors: Vec::new() };
                     ctx.visit(&mut d, &mut lanes);
+                    meters = std::mem::take(&mut ctx.meters);
                     if ctx.errors.is_empty() {
                         Some(d)
                     } else {
@@ -255,7 +271,7 @@ pub fn analyze(src: &str) -> Analysis {
             }
         };
         let samples = find_samples(slice, item.start);
-        blocks.push(Block { id, name: item.name.clone(), kind: item.kind, start: item.start, end: item.end, decl, lanes, controls, samples });
+        blocks.push(Block { id, name: item.name.clone(), kind: item.kind, start: item.start, end: item.end, decl, lanes, controls, samples, meters });
     }
 
     Analysis { blocks, diagnostics }
@@ -270,6 +286,7 @@ struct KnobCtx<'a> {
     block_id: &'a str,
     offset: usize,
     controls: &'a mut Vec<ControlInfo>,
+    meters: Vec<MeterInfo>,
     errors: Vec<(Span, String)>,
 }
 
@@ -359,6 +376,27 @@ impl KnobCtx<'_> {
             Some(ns) => format!("{}.{}", ns, n.name),
             None => n.name.clone(),
         };
+        n.span = n.span.shifted(self.offset);
+        if n.namespace.as_deref() == Some("meter") {
+            // ID：`name: x` があれば `<ブロック>.x`、なければ `<ステート>.<レーン>.meter.<種類>`
+            let named = n.args.iter().find_map(|a| match a {
+                Arg::Named(k, Expr::Ident(v)) if k == "name" => Some(v.clone()),
+                _ => None,
+            });
+            let base = match named {
+                Some(v) => format!("{}.{}", self.block_id, v),
+                None => format!("{}.{}", prefix, node_name),
+            };
+            let mut id = base.clone();
+            let mut k = 2;
+            while self.meters.iter().any(|m| m.id == id) {
+                id = format!("{}~{}", base, k);
+                k += 1;
+            }
+            n.tag = id.clone();
+            self.meters.push(MeterInfo { id, block_id: self.block_id.to_string(), kind: n.name.clone(), start: n.span.start, end: n.span.end });
+            return;
+        }
         let mut pos = 0;
         for a in &mut n.args {
             let (arg_name, e) = match a {

@@ -13,6 +13,8 @@ import { knobExtension, controlsField } from "/src/widgets/knob.ts";
 import { LcpEngine } from "/src/engine/lcp-engine.ts";
 import { blocksOf, blocksField as blocksFieldRef } from "/src/blocks.ts";
 import { StateBar } from "/src/statebar.ts";
+import { inlineMeterExtension, paintMeters, setInlineMeterData } from "/src/widgets/meter.ts";
+import { paintPlayheads } from "/src/widgets/playhead.ts";
 import { forEachDiagnostic } from "@codemirror/lint";
 
 // 先頭に日本語のコメント（UTF-8 と UTF-16 で位置がずれることを確かめる）
@@ -52,7 +54,12 @@ bus room {
 
 state still {
     loop_bars: 1
-    lane tone { osc.sine(freq: 220) |> gain(0) |> out }
+    lane tone { osc.sine(freq: 220) |> meter.level() |> meter.scope() |> meter.spectrum() |> gain(0) |> out }
+    lane tick {
+        pattern: beat("x.x.")
+        rate: 1/4
+        voice { osc.noise() |> gain(0) |> out }
+    }
 }
 `;
 const logs = [];
@@ -64,7 +71,7 @@ const engine = new LcpEngine({
   log: (m) => logs.push(m),
   onStatus: () => {},
   flash,
-  onMeter: (id, d) => { frames.set(id, (frames.get(id) ?? 0) + 1); bar.setLevel(id, d); },
+  onMeter: (id, d) => { frames.set(id, (frames.get(id) ?? 0) + 1); lastData.set(id, d); bar.setLevel(id, d); setInlineMeterData(id, d); },
 });
 const sent = [];
 const bar = new StateBar(document.getElementById("statebar"), {
@@ -76,10 +83,25 @@ const bar = new StateBar(document.getElementById("statebar"), {
   subscribeMeters: (ids) => engine.setMeterSubscriptions(ids),
 });
 const frames = new Map();
+const lastData = new Map();
 view = createEditor({
   parent: document.getElementById("editor"), doc: DOC, keys: [], onUpdate: (u) => { bar.update(u.state); engine.onUpdate(u); },
-  extra: [knobExtension({ onChange: (id, value, gesture) => { sent.push([id, value, gesture]); engine.setControl(id, value, gesture); } })],
+  extra: [
+    knobExtension({ onChange: (id, value, gesture) => { sent.push([id, value, gesture]); engine.setControl(id, value, gesture); } }),
+    inlineMeterExtension((ids) => engine.setMeterSubscriptions(ids, "inline")),
+  ],
 });
+const playheadLog = [];
+const frame = (t) => {
+  const beat = engine.beatNow();
+  bar.tick(beat);
+  paintPlayheads(view.dom, engine.stepClocks, beat);
+  paintMeters(view.dom, t);
+  const p = view.dom.querySelector(".lc-beat[data-control-id='still.tick.pattern']")?.dataset.playing;
+  if (p !== undefined && playheadLog.at(-1) !== p) playheadLog.push(p);
+  requestAnimationFrame(frame);
+};
+requestAnimationFrame(frame);
 engine.start();
 window.view = view;
 
@@ -226,6 +248,27 @@ window.runUi = async () => {
   await until(() => Number([...document.querySelectorAll("#statebar .sb-pos-value")].at(-1)?.textContent) >= 1, 5000);
   r.loopCount = [...document.querySelectorAll("#statebar .sb-field")].map((f) => f.textContent).join(" | ");
   r.masterFrames = (frames.get("master") ?? 0) > 3;
+
+  // ---- L3：時計、拍の点、beat の再生位置、本文中のメーター ----
+  r.clockOffset = engine.clock.offset !== null;
+  r.beatNow = engine.beatNow()?.toFixed(2);
+  r.beatDotOn = !!(await until(() => document.querySelectorAll("#statebar .sb-beats i.on").length === 1, 1000).catch(() => false));
+  view.dispatch({ selection: { anchor: 0 } });
+  document.querySelector(".lc-beat[data-control-id='still.tick.pattern']")?.scrollIntoView();
+  await sleep(1500); // 120 拍/分なら 3 拍。ステップは 1 拍ずつ
+  r.playheadSeq = playheadLog.join(",");
+  r.inlineCanvases = [...view.dom.querySelectorAll("canvas.lc-meter")].map((c) => c.dataset.meterId).join(" ");
+  await until(() => (frames.get("still.tone.meter.level") ?? 0) > 3 && (frames.get("still.tone.meter.spectrum") ?? 0) > 3);
+  const lv = lastData.get("still.tone.meter.level");
+  r.inlineLevelPeak = lv && lv[1].toFixed(2);
+  r.scopeLen = lastData.get("still.tone.meter.scope")?.length;
+  const sp = [...(lastData.get("still.tone.meter.spectrum") ?? [])];
+  r.spectrumPeakBand = sp.indexOf(Math.max(...sp));
+  // 再生中の画面を撮る（cdp-ui-check.mjs が待っている）
+  view.dom.querySelector("canvas.lc-meter")?.scrollIntoView({ block: "start" });
+  await sleep(300);
+  window.shotNow = true;
+  await until(() => window.shotDone, 5000).catch(() => {});
   await engine.hush();
 
   r.logs = logs.map((l) => `${l.level}: ${l.text}`);

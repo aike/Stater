@@ -3,6 +3,7 @@ pub mod filter;
 pub mod fx;
 pub mod graph;
 pub mod lfo;
+pub mod meter;
 pub mod osc;
 pub mod sample;
 pub mod util_nodes;

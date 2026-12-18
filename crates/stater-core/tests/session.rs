@@ -178,3 +178,15 @@ fn beat_errors() {
     assert!(err("beat(\"  \")").contains("at least one step"));
     assert!(err("beat(x)").contains("string"));
 }
+
+#[test]
+fn inline_meters_get_ids_and_positions() {
+    let src = "state s {\n lane pad {\n  osc.saw(freq: 110) |> meter.scope() |> filter.lowpass(cutoff: 800) |> meter.level(name: post) |> out\n }\n}\nbus verb {\n meter.spectrum() |> out\n}\n";
+    let a = analyze(src);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    let m = &a.block("s").unwrap().meters;
+    assert_eq!(m.iter().map(|x| (x.id.as_str(), x.kind.as_str())).collect::<Vec<_>>(), [("s.pad.meter.scope", "scope"), ("s.post", "level")]);
+    assert_eq!(&src[m[0].start..m[0].end], "meter.scope()");
+    assert_eq!(&src[m[1].start..m[1].end], "meter.level(name: post)");
+    assert_eq!(a.block("verb").unwrap().meters[0].id, "verb.meter.spectrum");
+}

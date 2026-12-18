@@ -187,6 +187,10 @@ pub struct NodeExpr {
     pub name: String,
     pub args: Vec<Arg>,
     pub line: usize,
+    /// ノードの呼び出し全体（`meter.level()` などをエディタが置き換える範囲）
+    pub span: Span,
+    /// メーターの ID。解析後に `session` が構文上の位置から決める（メーター以外は空）
+    pub tag: String,
 }
 
 #[derive(Debug, Clone)]

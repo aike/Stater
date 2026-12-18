@@ -15,6 +15,18 @@ for (let i = 0; i < 100; i++) { const r = await send("Runtime.evaluate", { expre
 await sleep(300);
 const pre = await send("Page.captureScreenshot", { format: "png" });
 writeFileSync(shot, Buffer.from(pre.result.data, "base64"));
-const r = await send("Runtime.evaluate", { expression: "runUi()", awaitPromise: true, returnByValue: true });
+const running = send("Runtime.evaluate", { expression: "runUi()", awaitPromise: true, returnByValue: true });
+// 再生中の画面（ページが window.shotNow を立てたら撮る）
+for (let i = 0; i < 300; i++) {
+  const f = await send("Runtime.evaluate", { expression: "window.shotNow===true", returnByValue: true });
+  if (f.result?.result?.value) {
+    const live = await send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(shot.replace(/\.png$/, "-live.png"), Buffer.from(live.result.data, "base64"));
+    await send("Runtime.evaluate", { expression: "window.shotDone=true" });
+    break;
+  }
+  await sleep(100);
+}
+const r = await running;
 console.log(JSON.stringify(r.result?.exceptionDetails ? r.result.exceptionDetails.exception?.description : r.result?.result?.value, null, 1));
 ws.close(); process.exit(0);

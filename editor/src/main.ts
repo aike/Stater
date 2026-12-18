@@ -1,4 +1,6 @@
 import { StateBar } from "./statebar";
+import { inlineMeterExtension, paintMeters, setInlineMeterData } from "./widgets/meter";
+import { paintPlayheads } from "./widgets/playhead";
 import { playersOf } from "./blocks";
 import { EditorView } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
@@ -14,7 +16,7 @@ import { setupCommandLine } from "./commandline";
 const ENGINE_URL = "ws://127.0.0.1:7770/lcp";
 
 const DEFAULT_DOC = `// lceditor — ⌘↵ カーソルのブロックを評価 · ⌘⇧↵ 全体 · ⌘L コマンド · ⌘. 停止
-// ノブ: knob(値, 最小..最大, exp) · ボタン: beat("x.x. x.xX") · ⌘M ミュート · ⌘⇧M ソロ
+// ノブ: knob(値, 最小..最大, exp) · ボタン: beat("x.x. x.xX") · メーター: meter.level/scope/spectrum() · ⌘M ミュート · ⌘⇧M ソロ
 tempo: 120
 
 state main {
@@ -24,6 +26,7 @@ state main {
         osc.saw(freq: 110)
             |> filter.lowpass(cutoff: knob(800, 100..5000, exp))
             |> gain(knob(0.25))
+            |> meter.scope()
             |> out
     }
 
@@ -85,7 +88,10 @@ const engine = new LcpEngine({
     engineStatus.className = st.connected ? "ready" : "error";
   },
   flash,
-  onMeter: (id, data) => stateBar.setLevel(id, data),
+  onMeter: (id, data) => {
+    stateBar.setLevel(id, data);
+    setInlineMeterData(id, data);
+  },
 });
 
 function runEval(scope: EvalScope) {
@@ -189,6 +195,7 @@ const view = createEditor({
   },
   extra: [
     knobExtension({ onChange: (id, value, gesture) => engine.setControl(id, value, gesture) }),
+    inlineMeterExtension((ids) => engine.setMeterSubscriptions(ids, "inline")),
   ],
   keys: [
     { key: "Mod-Enter", run: run(() => runEval("cursor")) },
@@ -216,6 +223,17 @@ const view = createEditor({
     { key: "Mod--", run: run(() => changeFontSize(-1)), preventDefault: true },
   ],
 });
+
+// ---- 毎フレームの表示（L3 の時計：拍の点、遷移までの残り、beat の再生位置、本文中のメーター） ----
+
+const frame = (t: number) => {
+  const beat = engine.beatNow();
+  stateBar.tick(beat);
+  paintPlayheads(view.dom, engine.stepClocks, beat);
+  paintMeters(view.dom, t);
+  requestAnimationFrame(frame);
+};
+requestAnimationFrame(frame);
 view.focus();
 updateTitle();
 stateBar.update(view.state);

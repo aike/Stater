@@ -32,7 +32,8 @@ export interface SessionInfo {
   /** 見出し（エンジンが hello で知らせる。Stater なら state / lane） */
   labels: { player: string; child: string };
   /** 再生位置（protocol.md §10.1 の transport。拡張の loopCount など） */
-  position: { state: string; loopCount: number; bar: number; loopBars: number; tempo: number; beat: number; beatsPerBar: number } | null;
+  /** 小節が変わるたびに変わる値だけを持つ（毎秒の時計合わせでヘッダを作り直さないように） */
+  position: { state: string; loopCount: number; bar: number; loopBars: number; tempo: number; barStartBeat: number; beatsPerBar: number } | null;
 }
 
 export const setSessionInfo = StateEffect.define<Partial<SessionInfo>>();

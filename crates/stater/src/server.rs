@@ -191,6 +191,8 @@ struct Server {
     solo: Option<String>,
     /// 予約中の遷移（ステート名と、切り替わる見込みの通算拍）
     next: Option<(String, f64)>,
+    /// エンジン時刻の基準（最後に届いたイベントのエンジン時刻と、受け取った時刻）。ping の応答に使う
+    clock_ref: Option<(f64, Instant)>,
     /// 最後の再生位置（接続したエディタに最初に送る）
     position: Option<stater_core::runtime::Position>,
     /// メーターの購読：streamId → メーター ID（= トラックのブロック ID か `master`）
@@ -217,6 +219,7 @@ impl Server {
             muted: HashSet::new(),
             solo: None,
             next: None,
+            clock_ref: None,
             position: None,
             streams: HashMap::new(),
             next_stream: 1,
@@ -253,7 +256,7 @@ impl Server {
                         "positionEncoding": "utf-8",
                         "capabilities": {
                             "analyze": true, "blocks": true, "controls": true, "controlFeedback": false,
-                            "meters": ["level"], "highlights": false, "completion": false, "hover": false, "inlineValues": false,
+                            "meters": ["level", "scope", "spectrum"], "highlights": false, "completion": false, "hover": false, "inlineValues": false,
                             // 反映のタイミングは言語の規則で決まる（再生中のステートの構造変更はループの終わり、on 節は小節頭）
                             "quantize": [],
                             "commands": true, "mute": true,
@@ -362,7 +365,7 @@ impl Server {
                     }),
                 )]
             }
-            ClientMessage::Ping { id, .. } => vec![lcp::ok(id, json!({ "engineTime": self.started.elapsed().as_secs_f64() }))],
+            ClientMessage::Ping { id, .. } => vec![lcp::ok(id, json!({ "engineTime": self.engine_time_now() }))],
             // 通知なので応答しない
             ClientMessage::ControlSet { id, value, .. } => {
                 let value = match &value {
@@ -546,22 +549,26 @@ impl Server {
                 vec![self.block_state_notification()]
             }
             EngineEvent::Position(pos) => {
+                if let Some(p) = &pos {
+                    self.clock_ref = Some((p.engine_time, Instant::now()));
+                }
                 self.position = pos;
                 vec![self.transport_json(self.position.as_ref())]
             }
             EngineEvent::Meters { time, levels } => {
+                self.clock_ref = Some((time, Instant::now()));
                 if self.streams.is_empty() {
                     return vec![];
                 }
-                let levels: HashMap<String, [f32; 4]> = levels.into_iter().collect();
+                let levels: HashMap<String, Vec<f32>> = levels.into_iter().collect();
                 let mut frames = Vec::new();
                 for (sid, meter) in &self.streams {
                     let key = match meter.as_str() {
                         "master" => Some("master".to_string()),
-                        m => self.track_engine_id(m),
+                        m => self.track_engine_id(m).or_else(|| Some(m.to_string())),
                     };
                     // 鳴っていないトラック（再生中でないステートのレーンなど）は 0 を送る
-                    let v = key.and_then(|k| levels.get(&k).copied()).unwrap_or([0.0; 4]);
+                    let v = key.and_then(|k| levels.get(&k).cloned()).unwrap_or_else(|| vec![0.0; 4]);
                     frames.push(lcp::stream_frame(*sid, time, &v));
                 }
                 self.frames.extend(frames);
@@ -598,6 +605,14 @@ impl Server {
         }
     }
 
+    /// 今のエンジン時刻の見積もり（オーディオスレッドから届いた最後の時刻 + そこからの経過）
+    fn engine_time_now(&self) -> f64 {
+        match self.clock_ref {
+            Some((t, at)) => t + at.elapsed().as_secs_f64(),
+            None => self.started.elapsed().as_secs_f64(),
+        }
+    }
+
     pub fn take_frames(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.frames)
     }
@@ -625,9 +640,16 @@ impl Server {
                     .find(|b| b.kind == ItemKind::State && b.name.as_deref() == Some(p.state.as_str()))
                     .map(|b| b.id.clone())
                     .unwrap_or_else(|| p.state.clone());
+                let steps: Vec<Value> = p
+                    .steps
+                    .iter()
+                    .map(|s| json!({ "id": s.id, "originBeat": s.origin_beat, "stepBeats": s.step_beats, "length": s.len }))
+                    .collect();
                 json!({
                     "type": "transport", "playing": true, "tempo": p.tempo, "beat": p.beat, "beatsPerBar": 4,
+                    "engineTime": p.engine_time,
                     "state": state, "loopCount": p.loop_count, "bar": p.bar, "loopBars": p.loop_bars,
+                    "barStartBeat": p.bar_start_beat, "steps": steps,
                 })
             }
             None => json!({ "type": "transport", "playing": false }),
@@ -646,6 +668,19 @@ impl Server {
                 placement: "track".into(),
                 channels: 2,
             });
+        }
+        // 本文中のメーター：エディタが `meter.level()` などの範囲を置き換えて描く
+        for b in &self.analysis.blocks {
+            for m in &b.meters {
+                out.push(lcp::Meter {
+                    id: m.id.clone(),
+                    block_id: Some(m.block_id.clone()),
+                    kind: m.kind.clone(),
+                    range: Some(Range { from: m.start, to: m.end }),
+                    placement: "replace".into(),
+                    channels: 2,
+                });
+            }
         }
         out
     }

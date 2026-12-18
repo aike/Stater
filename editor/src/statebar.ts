@@ -1,5 +1,5 @@
 import type { EditorState } from "@codemirror/state";
-import { barsUntil } from "./position";
+import { type BarPos, beatInBar, remainingLabel } from "./position";
 import { type BlockView, blocksField, childrenOf, isEvaluated, playersOf, sessionInfoField, topTracksOf } from "./blocks";
 
 /**
@@ -72,6 +72,27 @@ export class StateBar {
     private readonly actions: StateBarActions,
   ) {}
 
+  /** 毎フレーム動かす部分（拍の点、遷移までの残り） */
+  private live: { dots?: HTMLElement; next?: { el: HTMLElement; label: string; atBeat: number }; pos?: BarPos | null; lastBeat: number; lastText?: string } = { lastBeat: -1 };
+
+  /** 毎フレーム呼ぶ。`beatNow` はエンジンの時計で合わせた今の通算拍（合っていなければ null） */
+  tick(beatNow: number | null) {
+    const pos = this.live.pos ?? null;
+    const b = beatInBar(pos, beatNow) ?? -1;
+    if (this.live.dots && b !== this.live.lastBeat) {
+      this.live.lastBeat = b;
+      [...this.live.dots.children].forEach((d, i) => d.classList.toggle("on", i === b));
+    }
+    const n = this.live.next;
+    if (n) {
+      const text = n.label + remainingLabel(n.atBeat, pos, beatNow);
+      if (text !== this.live.lastText) {
+        this.live.lastText = text;
+        n.el.textContent = text;
+      }
+    }
+  }
+
   update(state: EditorState) {
     const info = state.field(sessionInfoField);
     const v = state.field(blocksField);
@@ -89,6 +110,7 @@ export class StateBar {
     ]);
     if (key === this.lastKey) return;
     this.lastKey = key;
+    this.live = { lastBeat: -1, pos: info.position };
 
     const row = (label: string) => {
       const r = document.createElement("div");
@@ -120,8 +142,10 @@ export class StateBar {
     const pos = info.position;
     if (info.next) {
       const target = players.find((b) => b.id === info.next!.blockId);
-      const n = note(`→ ${target?.name ?? info.next.blockId}${remaining(info.next.atBeat, pos)}`);
+      const label = `→ ${target?.name ?? info.next.blockId}`;
+      const n = note(label + remainingLabel(info.next.atBeat, pos, null));
       n.classList.add("sb-next-label");
+      this.live.next = { el: n, label, atBeat: info.next.atBeat };
       n.title = `予約中の遷移（通算 ${info.next.atBeat.toFixed(1)} 拍目に切り替わる見込み）`;
       top.appendChild(n);
     }
@@ -144,6 +168,14 @@ export class StateBar {
     };
     field("♩", pos ? formatTempo(pos.tempo) : "–", "テンポ（BPM）");
     field("bar", pos ? `${pos.bar + 1}/${pos.loopBars}` : "–", "ループ内の小節 / ループの小節数（loop_bars）", "sb-bar");
+    // 拍の点（エンジンの時計に合わせて、毎フレーム tick で動かす）
+    const dots = document.createElement("span");
+    dots.className = "sb-beats";
+    dots.title = "小節の中の拍";
+    for (let i = 0; i < (pos?.beatsPerBar ?? 4); i++) dots.appendChild(document.createElement("i"));
+    right.appendChild(dots);
+    this.live.dots = dots;
+    this.live.lastBeat = -1;
     field("loop_count", pos ? String(pos.loopCount) : "–", `${pos?.state ?? ""}：完了したループの回数（loop_count）`);
     const master = this.meters.get("master") ?? new TrackMeter("sb-meter-master");
     master.el.title = "全体の出力（master）";
@@ -213,8 +245,3 @@ function formatTempo(t: number): string {
   return Number.isInteger(t) ? String(t) : t.toFixed(1);
 }
 
-function remaining(atBeat: number, pos: { beat: number; beatsPerBar: number } | null): string {
-  const n = barsUntil(atBeat, pos);
-  if (n === null) return "";
-  return n <= 1 ? "（次の小節）" : `（あと ${n} 小節）`;
-}

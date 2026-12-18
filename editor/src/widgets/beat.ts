@@ -56,6 +56,8 @@ export class BeatWidget extends WidgetType {
       el.classList.toggle("beat-head", i % 4 === 0);
     });
     dom.classList.toggle("lc-knob-unevaluated", !this.evaluated);
+    // 再生中のステップの表示（playhead.ts）が ID で探す
+    dom.dataset.controlId = this.c.id;
     dom.title =
       `${this.c.label}: ${steps.length} steps\n${this.c.id}` +
       (this.evaluated ? "" : "\n未評価：評価するまで音には反映されません") +

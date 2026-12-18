@@ -512,3 +512,40 @@ button.sb-chip:hover,
 .sb-meter-master .sb-meter-rms {
   background-size: 80px 100%;
 }
+
+/* 再生中のステップ（L3 の時計で動かす） */
+.lc-beat-step.playing {
+  outline: 2px solid #ffd866;
+  outline-offset: -1px;
+}
+.lc-beat-step.on.playing,
+.lc-beat-step.accent.playing {
+  filter: brightness(1.5);
+}
+
+/* ヘッダの拍の点 */
+.sb-beats {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  margin-right: 4px;
+}
+.sb-beats i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #3a3f4b;
+}
+.sb-beats i:first-child {
+  background: #4a505e;
+}
+.sb-beats i.on {
+  background: #ffd866;
+}
+
+/* 本文中のメーター（meter.level() などを置き換える） */
+canvas.lc-meter {
+  vertical-align: middle;
+  border-radius: 2px;
+  cursor: text;
+}

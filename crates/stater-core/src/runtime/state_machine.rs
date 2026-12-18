@@ -58,6 +58,14 @@ fn uses_vel(p: &Pipeline, fns: &HashMap<String, FnDecl>, depth: usize) -> bool {
     p.0.iter().any(|n| node(n, fns, depth))
 }
 
+fn beat_id(p: &PatternExpr) -> Option<String> {
+    match p {
+        PatternExpr::Beat(b) if !b.id.is_empty() => Some(b.id.clone()),
+        PatternExpr::Prob(_, inner) => beat_id(inner),
+        _ => None,
+    }
+}
+
 fn is_beat(p: &PatternExpr) -> bool {
     match p {
         PatternExpr::Beat(_) => true,
@@ -82,9 +90,9 @@ pub enum EngineEvent {
     NextChanged { next: Option<(String, f64)> },
     /// 再生位置（ステート、ループ回数、小節）が変わった。None は停止
     Position(Option<Position>),
-    /// レベルメーター。ID はレーン `ステート.レーン`、バス `bus:名前`、全体 `master`。
-    /// 値は `[rms_l, peak_l, rms_r, peak_r]`（線形振幅）
-    Meters { time: f64, levels: Vec<(String, [f32; 4])> },
+    /// メーター。ID はレーン `ステート.レーン`、バス `bus:名前`、全体 `master`、本文中のメーターはその ID。
+    /// 値は protocol.md §11.3 の形（level は `[rms_l, peak_l, rms_r, peak_r]`、線形振幅）
+    Meters { time: f64, levels: Vec<(String, Vec<f32>)> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,8 +104,23 @@ pub struct Position {
     pub bar: u32,
     pub loop_bars: u32,
     pub tempo: f64,
-    /// 通算拍
+    /// 通算拍（知らせた時点）
     pub beat: f64,
+    /// いまの小節の頭の通算拍
+    pub bar_start_beat: f64,
+    /// エンジン時刻（秒。出力したサンプル数から数える単調増加の時計）
+    pub engine_time: f64,
+    /// `beat(...)` のステップの位置：ID ごとに、ステップ 0 の通算拍・1 ステップの拍数・ステップ数。
+    /// 今のステップは `floor((拍 - origin) / step) mod len`
+    pub steps: Vec<StepClock>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepClock {
+    pub id: String,
+    pub origin_beat: f64,
+    pub step_beats: f64,
+    pub len: usize,
 }
 
 /// `apply_eval` の結果
@@ -190,9 +213,9 @@ impl MeterAcc {
     }
 
     /// `[rms_l, peak_l, rms_r, peak_r]`（protocol.md §11.3 の level）を返してリセットする
-    fn take(&mut self) -> [f32; 4] {
+    fn take(&mut self) -> Vec<f32> {
         let n = self.n.max(1) as f64;
-        let out = [(self.sumsq[0] / n).sqrt() as f32, self.peak[0], (self.sumsq[1] / n).sqrt() as f32, self.peak[1]];
+        let out = vec![(self.sumsq[0] / n).sqrt() as f32, self.peak[0], (self.sumsq[1] / n).sqrt() as f32, self.peak[1]];
         *self = MeterAcc::default();
         out
     }
@@ -237,6 +260,9 @@ pub struct Engine {
     master_meter: MeterAcc,
     samples_since_meter: u64,
     samples_total: u64,
+    /// 1 秒ごとの位置の送信用
+    since_clock: u64,
+    clock_mark: u64,
 
     rng: SmallRng,
 
@@ -249,11 +275,39 @@ pub struct Engine {
 
     /// ノブの値（ID ごと）。環境に `graph::knob_key(id)` の名前で入れて、グラフから読む
     controls: HashMap<String, Arc<ControlCell>>,
+    /// 本文中のメーター（ID ごと）。環境に `graph::meter_key(id)` の名前で入れ、メーターのノードが足す
+    taps: HashMap<String, Arc<crate::dsp::meter::MeterTap>>,
     /// beat のステップ列（ID ごと）。環境に `graph::beat_key(id)` の名前で入れ、トリガーレーンが読む
     beats: HashMap<String, Arc<BeatCell>>,
     /// ミュート中のレーン（`ステート.レーン`）とソロ中のレーン
     muted: HashSet<String>,
     solo: Option<String>,
+}
+
+/// プログラム中のメーター（`meter.*` のノード）の ID と種類
+fn collect_meters(program: &Program) -> Vec<(String, crate::dsp::meter::TapKind)> {
+    use crate::dsp::meter::TapKind;
+    let mut out = Vec::new();
+    let mut pipeline = |p: &Pipeline| {
+        for n in &p.0 {
+            if n.namespace.as_deref() == Some("meter") && !n.tag.is_empty() {
+                if let Some(k) = TapKind::from_name(&n.name) {
+                    out.push((n.tag.clone(), k));
+                }
+            }
+        }
+    };
+    program.fns.iter().for_each(|f| pipeline(&f.body));
+    program.buses.iter().for_each(|b| pipeline(&b.body));
+    for st in &program.states {
+        for lane in &st.lanes {
+            match &lane.kind {
+                LaneKind::Continuous(p) => pipeline(p),
+                LaneKind::Triggered { voice, .. } => pipeline(voice),
+            }
+        }
+    }
+    out
 }
 
 /// プログラム中のコントロール（ノブと beat）の ID と、テキストに書かれた値
@@ -463,7 +517,12 @@ fn rebuild_instance_lanes(
                 base_dir: base_dir.to_path_buf(),
                 gate_samples_hint: 0,
             };
-            let runtime = build_one_lane(lane_decl, globals, &mut build_ctx, tempo, sample_rate)?;
+            let mut runtime = build_one_lane(lane_decl, globals, &mut build_ctx, tempo, sample_rate)?;
+            // 途中で足したトリガーレーンは、今の位置（ループの頭）から始める。
+            // 0 から始めると、過ぎたステップをまとめて鳴らしてしまう
+            if let LaneRuntime::Triggered(t) = &mut runtime {
+                t.next_step_at = inst.transport.elapsed_samples as f64;
+            }
             new_lanes.push((lane_decl.clone(), runtime));
         }
     }
@@ -618,6 +677,8 @@ impl Engine {
             master_meter: MeterAcc::default(),
             samples_since_meter: 0,
             samples_total: 0,
+            since_clock: 0,
+            clock_mark: 0,
             rng: SmallRng::from_entropy(),
             beat_clock: 0.0,
             events: Vec::new(),
@@ -625,6 +686,7 @@ impl Engine {
             lets_fingerprint: String::new(),
             controls: HashMap::new(),
             beats: HashMap::new(),
+            taps: HashMap::new(),
             muted: HashSet::new(),
             solo: None,
         }
@@ -651,6 +713,8 @@ impl Engine {
             master_meter: MeterAcc::default(),
             samples_since_meter: 0,
             samples_total: 0,
+            since_clock: 0,
+            clock_mark: 0,
             rng: SmallRng::from_entropy(),
             beat_clock: 0.0,
             events: Vec::new(),
@@ -658,6 +722,7 @@ impl Engine {
             lets_fingerprint: String::new(),
             controls: HashMap::new(),
             beats: HashMap::new(),
+            taps: HashMap::new(),
             muted: HashSet::new(),
             solo: None,
         };
@@ -940,6 +1005,12 @@ impl Engine {
 
     /// 新しいノブのセルを作り、評価したノブの値をテキストの値にそろえる。
     fn sync_controls(&mut self, program: &Program, control_values: &[(String, ControlValue)]) {
+        // 本文中のメーター：種類が変わったら作り直す（消えたものは残しておく。鳴らないので 0 を送るだけ）
+        for (id, kind) in collect_meters(program) {
+            if self.taps.get(&id).is_none_or(|t| t.kind != kind) {
+                self.taps.insert(id, Arc::new(crate::dsp::meter::MeterTap::new(kind)));
+            }
+        }
         for (id, value) in collect_controls(program) {
             match value {
                 ControlValue::Num(v) => {
@@ -967,6 +1038,9 @@ impl Engine {
         }
         for (id, cell) in &self.beats {
             self.globals.insert(graph::beat_key(id), EnvVal::Beat(cell.clone()));
+        }
+        for (id, tap) in &self.taps {
+            self.globals.insert(graph::meter_key(id), EnvVal::Meter(tap.clone()));
         }
     }
 
@@ -1067,6 +1141,44 @@ impl Engine {
         Ok(format!("{} {} ({})", verb, target, when))
     }
 
+    /// エンジン時刻（秒）
+    pub fn engine_time(&self) -> f64 {
+        self.samples_total as f64 / self.sample_rate
+    }
+
+    /// 今の再生位置（停止中は None）
+    pub fn position_now(&self) -> Option<Position> {
+        let a = self.active.as_ref()?;
+        let t = &a.transport;
+        let beat_len = t.beat_len_samples.max(1.0);
+        let elapsed = t.elapsed_samples as f64;
+        let bar_start = t.next_bar_boundary_samples() - t.bar_len_samples;
+        let mut steps = Vec::new();
+        for (decl, rt) in &a.lanes {
+            let (LaneKind::Triggered { pattern, .. }, LaneRuntime::Triggered(tl)) = (&decl.kind, rt) else { continue };
+            let Some(id) = beat_id(pattern) else { continue };
+            // ステップ 0 が鳴った（鳴るはずだった）位置
+            let origin = tl.next_step_at - tl.step_index as f64 * tl.step_samples;
+            steps.push(StepClock {
+                id,
+                origin_beat: self.beat_clock - (elapsed - origin) / beat_len,
+                step_beats: tl.step_samples / beat_len,
+                len: tl.pattern.len(),
+            });
+        }
+        Some(Position {
+            state: a.state_name.clone(),
+            loop_count: t.loop_count(),
+            bar: t.bar_in_loop(),
+            loop_bars: a.loop_bars,
+            tempo: a.tempo,
+            beat: self.beat_clock,
+            bar_start_beat: self.beat_clock - (elapsed - bar_start) / beat_len,
+            engine_time: self.engine_time(),
+            steps,
+        })
+    }
+
     /// 予約中の遷移と、切り替わる見込みの通算拍
     pub fn next_transition(&self) -> Option<(String, f64)> {
         let call = self.pending_transition.as_ref()?;
@@ -1149,14 +1261,17 @@ impl Engine {
         let pos = self.active.as_ref().map(|a| (a.state_name.clone(), a.transport.loop_count(), a.transport.bar_in_loop(), a.loop_bars, a.tempo));
         if pos != self.reported_position {
             self.reported_position = pos.clone();
-            self.events.push(EngineEvent::Position(pos.map(|(state, loop_count, bar, loop_bars, tempo)| Position {
-                state,
-                loop_count,
-                bar,
-                loop_bars,
-                tempo,
-                beat: self.beat_clock,
-            })));
+            let p = pos.map(|_| self.position_now());
+            self.events.push(EngineEvent::Position(p.flatten()));
+            self.since_clock = 0;
+        }
+        // 時計合わせ用に、1 秒ごとにも位置を送る（§10.1）
+        self.since_clock += self.samples_total - self.clock_mark;
+        self.clock_mark = self.samples_total;
+        if self.active.is_some() && self.since_clock as f64 >= self.sample_rate {
+            self.since_clock = 0;
+            let p = self.position_now();
+            self.events.push(EngineEvent::Position(p));
         }
         if self.samples_since_meter as f64 >= METER_INTERVAL * self.sample_rate {
             self.samples_since_meter = 0;
@@ -1173,6 +1288,9 @@ impl Engine {
                 if let Some(b) = self.bus_runtimes.get_mut(*idx) {
                     levels.push((bus_mute_id(name), b.meter.take()));
                 }
+            }
+            for (id, tap) in &self.taps {
+                levels.push((id.clone(), tap.take(self.sample_rate)));
             }
             self.events.push(EngineEvent::Meters { time: self.samples_total as f64 / self.sample_rate, levels });
         }
@@ -1402,6 +1520,9 @@ impl Engine {
 
         let out = (master.0.clamp(-1.0, 1.0), master.1.clamp(-1.0, 1.0));
         self.master_meter.add(out);
+        for tap in self.taps.values() {
+            tap.end_sample();
+        }
         self.samples_since_meter += 1;
         out
     }

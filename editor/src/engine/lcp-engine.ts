@@ -12,7 +12,9 @@ import {
   setBlocks,
 } from "../blocks";
 import { type ControlMarker, type ControlView, type Gesture, clearControls, setControls, setMarkers } from "../widgets/knob";
-import { childBlockAt, setSessionInfo } from "../blocks";
+import { childBlockAt, sessionInfoField, setSessionInfo } from "../blocks";
+import { EngineClock } from "./clock";
+import { type InlineMeter, setInlineMeters } from "../widgets/meter";
 import { type Json, LcpClient } from "./lcp-client";
 import { DocVersions, type PositionEncoding, type Range } from "./positions";
 import type { LogMessage } from "./types";
@@ -65,17 +67,26 @@ export class LcpEngine {
   private solo: string | null = null;
   /** ミュート中のレーン（エンジンにも同じ状態がある。表示とトグルの判定用） */
   private mutedIds = new Set<string>();
+  /** エンジンの時計（§10） */
+  readonly clock = new EngineClock();
+  /** `beat(...)` のステップの位置（ID → ステップ 0 の拍、1 ステップの拍数、ステップ数） */
+  stepClocks = new Map<string, { originBeat: number; stepBeats: number; length: number }>();
+  private pingTimer: number | undefined;
   /** メーターの購読：meterId → streamId と、その逆引き */
   private meterStreams = new Map<string, number>();
   private streamMeters = new Map<number, string>();
   /** 購読したいメーター（接続し直したら購読し直す） */
   private wantedMeters: string[] = [];
+  private wantedBy = new Map<string, string[]>();
 
   constructor(private readonly opts: LcpEngineOptions) {
     this.client = new LcpClient(opts.url, {
       onOpen: () => this.handshake(),
       onBinary: (buf) => this.onFrame(buf),
       onClose: () => {
+        clearInterval(this.pingTimer);
+        this.clock.reset();
+        this.stepClocks.clear();
         opts.onStatus({ connected: false, label: `${this.engineName}: 切断（再接続中…）` });
         opts.log({ level: "error", text: "エンジンとの接続が切れました。再接続します" });
       },
@@ -147,9 +158,15 @@ export class LcpEngine {
       blocks.push({ id: b.id, name: b.name ?? null, kind: b.kind, state: b.state, from: r.from, to: r.to, parent: b.parent ?? null, mixer: !!b.mixer });
     }
     const controls = this.convertControls(res.controls ?? [], v);
+    const meters: InlineMeter[] = [];
+    for (const m of res.meters ?? []) {
+      if (m.placement !== "replace" || !m.range || !["level", "scope", "spectrum"].includes(m.kind)) continue;
+      const r = this.versions.rangeToCurrent(m.range, v, this.encoding);
+      if (r) meters.push({ id: m.id, kind: m.kind, from: r.from, to: r.to });
+    }
     const parse = this.convertDiagnostics(res.diagnostics ?? [], v, SRC_PARSE);
     const kept = this.currentDiagnostics((d) => d.source?.startsWith(SRC_EVAL) ?? false);
-    view.dispatch({ effects: [setBlocks.of(blocks), setControls.of(controls)] });
+    view.dispatch({ effects: [setBlocks.of(blocks), setControls.of(controls), setInlineMeters.of(meters)] });
     view.dispatch(setDiagnostics(view.state, [...parse, ...kept]));
   }
 
@@ -234,6 +251,7 @@ export class LcpEngine {
       this.mutedIds.clear();
     }
     this.sessionId = sid;
+    this.startClockSync();
     this.meterStreams.clear();
     this.streamMeters.clear();
     void this.syncMeters();
@@ -371,10 +389,38 @@ export class LcpEngine {
     this.lastControlSend = performance.now();
   }
 
+  // ---- 時計（§10.2：接続直後に 5 回、以後 5 秒ごとに ping） ----
+
+  private startClockSync() {
+    clearInterval(this.pingTimer);
+    this.clock.reset();
+    const ping = async () => {
+      if (!this.client.connected) return;
+      const t0 = performance.now() / 1000;
+      const res: Json | null = await this.client.request({ type: "ping", t0 }).catch(() => null);
+      const t1 = performance.now() / 1000;
+      if (res?.ok && typeof res.engineTime === "number") this.clock.addPing(t0, t1, res.engineTime);
+    };
+    void (async () => {
+      for (let i = 0; i < 5; i++) {
+        await ping();
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    })();
+    this.pingTimer = window.setInterval(ping, 5000);
+  }
+
+  /** 今の通算拍（再生中で、時計が合っているとき） */
+  beatNow(): number | null {
+    return this.clock.beatAt(performance.now() / 1000);
+  }
+
   // ---- メーター（§11。画面に出ているものだけ購読する） ----
 
-  setMeterSubscriptions(ids: string[]) {
-    this.wantedMeters = ids;
+  /** 購読したいメーター。`source` ごとに持ち、合わせたものを購読する（ヘッダと本文） */
+  setMeterSubscriptions(ids: string[], source = "header") {
+    this.wantedBy.set(source, ids);
+    this.wantedMeters = [...new Set([...this.wantedBy.values()].flat())];
     void this.syncMeters();
   }
 
@@ -477,23 +523,26 @@ export class LcpEngine {
         });
         break;
       }
-      case "transport":
-        view.dispatch({
-          effects: setSessionInfo.of({
-            position: m.playing && m.state !== undefined
-              ? {
-                  state: m.state,
-                  loopCount: m.loopCount ?? 0,
-                  bar: m.bar ?? 0,
-                  loopBars: m.loopBars ?? 1,
-                  tempo: m.tempo ?? 0,
-                  beat: m.beat ?? 0,
-                  beatsPerBar: m.beatsPerBar ?? 4,
-                }
-              : null,
-          }),
-        });
+      case "transport": {
+        const playing = m.playing && m.state !== undefined;
+        this.clock.setAnchor(playing && typeof m.engineTime === "number" ? { engineTime: m.engineTime, beat: m.beat ?? 0, tempo: m.tempo ?? 120 } : null);
+        this.stepClocks = new Map(playing ? (m.steps ?? []).map((s: Json) => [s.id, s]) : []);
+        const position = playing
+          ? {
+              state: m.state,
+              loopCount: m.loopCount ?? 0,
+              bar: m.bar ?? 0,
+              loopBars: m.loopBars ?? 1,
+              tempo: m.tempo ?? 0,
+              barStartBeat: m.barStartBeat ?? m.beat ?? 0,
+              beatsPerBar: m.beatsPerBar ?? 4,
+            }
+          : null;
+        // 毎秒の時計合わせでは中身が変わらないので、変わったときだけ流す
+        const cur = view.state.field(sessionInfoField).position;
+        if (JSON.stringify(cur) !== JSON.stringify(position)) view.dispatch({ effects: setSessionInfo.of({ position }) });
         break;
+      }
       case "eval/applied":
         flashApplied(view, m.blockIds ?? []);
         break;

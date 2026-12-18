@@ -221,7 +221,7 @@ fn pending_transition_is_reported_until_it_fires() {
 
 const BUS_SRC: &str = "tempo: 120\nbus verb {\n gain(1.0) |> out\n}\nstate a {\n loop_bars: 2\n lane p { osc.sine(freq: 220) |> gain(0.5) |> send(verb, 0.4) |> out }\n}\n";
 
-fn meters(e: &mut Engine) -> std::collections::HashMap<String, [f32; 4]> {
+fn meters(e: &mut Engine) -> std::collections::HashMap<String, Vec<f32>> {
     let mut out = std::collections::HashMap::new();
     for ev in e.drain_events() {
         if let stater_core::runtime::EngineEvent::Meters { levels, .. } = ev {
@@ -232,7 +232,7 @@ fn meters(e: &mut Engine) -> std::collections::HashMap<String, [f32; 4]> {
 }
 
 /// drain_events をバッファごとに呼ぶホストのまねをして、最後のメーター値を返す
-fn run_host(e: &mut Engine, seconds: f64) -> std::collections::HashMap<String, [f32; 4]> {
+fn run_host(e: &mut Engine, seconds: f64) -> std::collections::HashMap<String, Vec<f32>> {
     let mut last = std::collections::HashMap::new();
     for _ in 0..((seconds * SR) as usize / 64) {
         for _ in 0..64 {
@@ -249,7 +249,7 @@ fn meters_report_lanes_buses_and_master() {
     let mut s = Session::new();
     eval_all(&mut e, &mut s, BUS_SRC, 1);
     let m = run_host(&mut e, 0.3);
-    let lane = m["a.p"];
+    let lane = &m["a.p"];
     assert!((lane[1] - 0.5).abs() < 0.05, "lane peak {lane:?}");
     assert!((lane[0] - 0.5 / 2f32.sqrt()).abs() < 0.05, "lane rms {lane:?}");
     assert!((m["bus:verb"][1] - 0.2).abs() < 0.05, "bus {:?}", m["bus:verb"]);
@@ -275,9 +275,96 @@ fn position_reports_loop_count_and_bar() {
         }
         for ev in e.drain_events() {
             if let EngineEvent::Position(Some(p)) = ev {
-                positions.push((p.loop_count, p.bar));
+                // 1 秒ごとの送信もあるので、変わったときだけ数える
+                if positions.last() != Some(&(p.loop_count, p.bar)) {
+                    positions.push((p.loop_count, p.bar));
+                }
             }
         }
     }
     assert_eq!(positions, vec![(0, 0), (0, 1), (1, 0)]);
 }
+
+#[test]
+fn step_clock_predicts_the_playing_step() {
+    // 1/4 の 4 ステップ、1 ステップ = 1 拍
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, BEAT_SRC, 1);
+    let _ = peak(&mut e, 1.3); // 2.6 拍
+    let p = e.position_now().unwrap();
+    let sc = &p.steps[0];
+    assert_eq!((sc.id.as_str(), sc.len), ("a.h.pattern", 4));
+    assert!((sc.step_beats - 1.0).abs() < 1e-6, "{sc:?}");
+    let step = ((p.beat - sc.origin_beat) / sc.step_beats).floor() as i64 % sc.len as i64;
+    assert_eq!(step, 2, "beat {} origin {}", p.beat, sc.origin_beat);
+    assert!((p.bar_start_beat - 0.0).abs() < 0.01, "{}", p.bar_start_beat);
+    assert!((p.engine_time - 1.3).abs() < 0.01);
+}
+
+#[test]
+fn lane_added_at_loop_end_starts_from_there() {
+    // 1 小節のループ。2 ループ目の途中でレーンを足すと、ループの頭から鳴り始める（過ぎたステップをまとめて鳴らさない）
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    let base = "tempo: 120\nstate a {\n loop_bars: 1\n lane p { osc.sine(freq: 220) |> gain(0) |> out }\n}\n";
+    eval_all(&mut e, &mut s, base, 1);
+    let _ = peak(&mut e, 3.0); // 1.5 ループ
+    let added = base.replace(" lane p {", " lane h {\n  pattern: beat(\"x...\")\n  rate: 1/4\n  voice { osc.sine(freq: 220) |> eg.perc(decay: 0.1) |> out }\n }\n lane p {");
+    let a = analyze(&added);
+    let p = s.prepare(&a, &["a".into()]).unwrap();
+    e.apply_eval(&p.program, 2, &p.start_candidates, &p.control_values).unwrap();
+    // ループの終わり（4.0 秒）まで無音、そこで 1 回（0.7 倍）
+    let before = peak(&mut e, 0.99);
+    assert!(before < 0.01, "before loop end: {before}");
+    let at = peak(&mut e, 0.3);
+    assert!(at > 0.5 && at < 0.8, "single hit at loop start: {at}");
+}
+
+#[test]
+fn inline_meters_measure_at_their_position() {
+    let src = "tempo: 120\nstate a {\n loop_bars: 1\n lane p { osc.sine(freq: 250) |> meter.level() |> gain(0.25) |> meter.scope() |> meter.spectrum() |> out }\n lane h {\n  pattern: beat(\"xxxx\")\n  rate: 1/4\n  voice { osc.sine(freq: 220) |> gain(0.0) |> meter.level(name: v) |> out }\n }\n}\n";
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, src, 1);
+    let m = run_host(&mut e, 0.6);
+    let pre = &m["a.p.meter.level"];
+    assert!((pre[1] - 1.0).abs() < 0.02, "level before gain: {pre:?}");
+    assert_eq!(m["a.p.meter.scope"].len(), 512);
+    let sc = &m["a.p.meter.scope"];
+    assert!(sc.iter().take(256).cloned().fold(0.0f32, f32::max) > 0.2, "scope after gain");
+    let sp = &m["a.p.meter.spectrum"];
+    assert_eq!(sp.len(), 64);
+    // 250Hz の 0.25 倍（≈ -12dB）
+    let max = sp.iter().cloned().fold(-999.0f32, f32::max);
+    assert!(max > -20.0 && max < -6.0, "spectrum peak {max}");
+    assert!(m["a.v"][1] < 1e-6, "silent voice meter");
+}
+
+#[test]
+fn showcase_example_evaluates_and_plays_offline() {
+    // examples/showcase.stater：全体を評価して、オフラインで各ステートを鳴らす（スピーカーには出さない）
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/showcase.stater");
+    let src = std::fs::read_to_string(&path).unwrap();
+    let a = analyze(&src);
+    let meters: Vec<String> = a.blocks.iter().flat_map(|b| b.meters.iter().map(|m| m.id.clone())).collect();
+    assert_eq!(meters.len(), 10, "{meters:?}");
+    let mut e = Engine::new_idle(path.parent().unwrap().to_path_buf(), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, &src, 1);
+    let mut states = Vec::new();
+    let mut max_peak = 0.0f32;
+    for _ in 0..90 {
+        let p = peak(&mut e, 1.0);
+        assert!(p.is_finite() && p > 0.01, "silent or NaN: {p}");
+        max_peak = max_peak.max(p);
+        if let Some(pos) = e.position_now() {
+            if states.last() != Some(&pos.state) {
+                states.push(pos.state.clone());
+            }
+        }
+    }
+    assert!(max_peak < 0.99, "clipping: {max_peak}");
+    assert!(states.starts_with(&["intro".to_string(), "groove".to_string(), "breakdown".to_string(), "groove".to_string()]), "{states:?}");
+}
+

@@ -2,6 +2,7 @@
 // ノブ: knob(値, 最小..最大, exp)。回すと評価しなくても音が変わり、値はテキストに書き戻される
 // ボタン: beat("x.x. x.xX")。クリックでオン／オフ、Shift+クリックでアクセント（X）。評価しなくても次のステップから変わる
 // ⌘M でカーソルのレーンをミュート、⌘⇧M でソロ
+// メーター: meter.level() / meter.scope() / meter.spectrum() をパイプラインの途中に書くと、その場所にメーターが出る
 tempo: 120
 
 state main {
@@ -10,7 +11,9 @@ state main {
     lane pad {
         osc.saw(freq: knob(110, 55..440, exp), detune: 0.08)
             |> filter.lowpass(cutoff: knob(800, 100..5000, exp), q: knob(0.7, 0.5..8))
+            |> meter.spectrum()
             |> gain(knob(0.25))
+            |> meter.scope()
             |> out
     }
 

@@ -464,6 +464,7 @@ impl Parser {
 
     fn parse_node_expr(&mut self) -> PResult<NodeExpr> {
         let line = self.line();
+        let start = self.toks[self.pos].start;
         let name1 = self.expect_ident()?;
         let (namespace, name) = if matches!(self.peek(), Token::Dot) {
             self.advance();
@@ -480,7 +481,7 @@ impl Parser {
         } else {
             vec![]
         };
-        Ok(NodeExpr { namespace, name, args, line })
+        Ok(NodeExpr { namespace, name, args, line, span: self.span_from(start), tag: String::new() })
     }
 
     /// 符号付きの数値リテラル。値と位置を返す
@@ -786,6 +787,7 @@ impl Parser {
             Token::Ident(name) if name == "knob" && matches!(self.peek_at(1), Token::LParen) => self.parse_knob(),
             Token::Ident(name) => {
                 let line = self.line();
+                let start = self.toks[self.pos].start;
                 self.advance();
                 if matches!(self.peek(), Token::Dot) {
                     // Ident '.' Ident ['(' args ')']  => namespaced node call, or plain member access
@@ -795,7 +797,7 @@ impl Parser {
                         self.advance();
                         let args = self.parse_arg_list()?;
                         self.expect(Token::RParen)?;
-                        return Ok(Expr::Node(NodeExpr { namespace: Some(name), name: member, args, line }));
+                        return Ok(Expr::Node(NodeExpr { namespace: Some(name), name: member, args, line, span: self.span_from(start), tag: String::new() }));
                     } else {
                         return Ok(Expr::Member(Box::new(Expr::Ident(name)), member));
                     }
@@ -804,7 +806,7 @@ impl Parser {
                     self.advance();
                     let args = self.parse_arg_list()?;
                     self.expect(Token::RParen)?;
-                    return Ok(Expr::Node(NodeExpr { namespace: None, name, args, line }));
+                    return Ok(Expr::Node(NodeExpr { namespace: None, name, args, line, span: self.span_from(start), tag: String::new() }));
                 }
                 Ok(Expr::Ident(name))
             }
