@@ -52,3 +52,11 @@ fn lane_contents_are_optional() {
     // 同じ設定を 2 回は書けない
     assert!(parse_source("state a {\n lane l { rate: 1/8 rate: 1/4 }\n}\n").is_err());
 }
+
+#[test]
+fn not_equal_operator_parses() {
+    use stater_core::lang::ast::{BinOp, Expr};
+    let src = "state a {\n    loop_bars: 1\n    on loop_count != 0 => goto(b)\n}\nstate b {}\n";
+    let p = parse_source(src).unwrap();
+    assert!(matches!(&p.states[0].on_clauses[0].condition, Expr::BinOp(_, BinOp::Neq, _)));
+}

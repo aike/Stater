@@ -241,6 +241,15 @@ impl<'a> Lexer<'a> {
                         Token::Lt
                     }
                 }
+                b'!' => {
+                    self.advance();
+                    if self.peek_ch() == Some(b'=') {
+                        self.advance();
+                        Token::NotEq
+                    } else {
+                        return Err(LexError { message: "expected '!='".into(), line, pos: 0 });
+                    }
+                }
                 b'|' => {
                     self.advance();
                     if self.peek_ch() == Some(b'>') {
