@@ -4,7 +4,7 @@ Stater 用のライブコーディングエディタ（Tauri + CodeMirror 6）�
 
 ## 開発
 
-リポジトリルートの `./run.sh [file.stater]` で起動する（既定は `examples/demo.stater`）。エディタは起動時にエンジン（`stater --serve`）を別プロセスとして起動し、`ws://127.0.0.1:7770/lcp` でつなぐ（[`../docs/protocol.md`](../docs/protocol.md)）。エディタを閉じるとエンジンも終了する。
+リポジトリルートの `./run.sh [file.stater]` で起動する（ファイルを指定しなければ前回最後に開いていたファイル。初回や、そのファイルがなくなっていたときは新規の文書）。エディタは起動時にエンジン（`stater --serve`）を別プロセスとして起動し、`ws://127.0.0.1:7770/lcp` でつなぐ（[`../docs/protocol.md`](../docs/protocol.md)）。エディタを閉じるとエンジンも終了する。
 
 エンジンは次の順で探す：環境変数 `LCEDITOR_ENGINE` → エディタと同じフォルダの `stater` → （開発ビルドのみ）`target/release/stater`。別に起動したエンジンにつなぐ場合は `LCEDITOR_ENGINE=none` にする。
 

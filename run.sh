@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # エディタ（lceditor）を起動する。エンジン（stater）はエディタが別プロセスとして起動する。
-#   ./run.sh                     examples/demo.stater を開く
+#   ./run.sh                     前回最後に開いていたファイルを開く（初回は新規の文書）
 #   ./run.sh path/to/file.stater 指定したファイルを開く
 # エディタを閉じると、エンジンも終了する。
 # 別に起動したエンジン（stater --serve）につなぐ場合は LCEDITOR_ENGINE=none ./run.sh
@@ -11,12 +11,14 @@ cd "$ROOT"
 
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
-FILE="${1:-examples/demo.stater}"
-if [ ! -f "$FILE" ]; then
-  echo "run.sh: ファイルが見つかりません: $FILE" >&2
-  exit 1
+FILE="${1:-}"
+if [ -n "$FILE" ]; then
+  if [ ! -f "$FILE" ]; then
+    echo "run.sh: ファイルが見つかりません: $FILE" >&2
+    exit 1
+  fi
+  FILE="$(cd "$(dirname "$FILE")" && pwd)/$(basename "$FILE")"
 fi
-FILE="$(cd "$(dirname "$FILE")" && pwd)/$(basename "$FILE")"
 
 # エディタが起動するエンジンを、最適化ありでビルドしておく
 cargo build --release -p stater
@@ -31,4 +33,5 @@ if [ ! -d editor/node_modules ]; then
 fi
 
 cd editor
+# ファイルを指定しなければ、エディタが前回のファイル（初回は新規の文書）を開く
 LCEDITOR_OPEN="$FILE" npm run tauri dev

@@ -32,12 +32,25 @@ cargo run --release -- examples/demo.stater --no-status
 ## エディタで演奏する
 
 ```
-./run.sh                       # examples/demo.stater を開く
+./run.sh                       # 前回最後に開いていたファイルを開く（初回は新規の文書）
 ./run.sh path/to/file.stater
 ```
 
 専用エディタ lceditor が起動し、エディタがエンジン（`stater --serve`）を別プロセスとして起動する。
 両者は [`docs/protocol.md`](./docs/protocol.md) の WebSocket プロトコル（lcp）でつながる。
+
+`run.sh` を使わずに起動する場合は、エンジンをビルドしてから、`editor/` でエディタを開発モードで起動する：
+
+```
+cargo build --release -p stater    # リポジトリルートで。エディタはこのエンジンを起動する
+cd editor
+npm install                        # 初回だけ
+npm run tauri dev                  # 前回最後に開いていたファイルを開く（初回は新規の文書）
+LCEDITOR_OPEN=/abs/path/to/file.stater npm run tauri dev   # ファイルを指定して開く
+```
+
+エンジンのコードを変えたら、`cargo build --release -p stater` でビルドし直す。自分で起動したエンジン
+（`cargo run --release -- --serve`）につなぐ場合は `LCEDITOR_ENGINE=none` にする。
 起動直後は何も鳴らない。`⌘↵` でカーソルのブロック（`state` / `fn` / `bus` / `let` など）を、
 `⌘⇧↵` で文書全体を評価すると、`entry` のステートから鳴り始める。
 

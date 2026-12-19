@@ -31,12 +31,25 @@ cargo run --release -- examples/demo.stater --no-status
 ## Playing from the editor
 
 ```
-./run.sh                       # opens examples/demo.stater
+./run.sh                       # reopens the last file (a new document the first time)
 ./run.sh path/to/file.stater
 ```
 
 This starts lceditor, the dedicated editor, which in turn starts the engine (`stater --serve`) as a separate process.
 They talk over the WebSocket protocol (lcp) defined in [`docs/protocol.md`](./docs/protocol.md).
+
+To start the editor without `run.sh`, build the engine once, then run the editor in dev mode from `editor/`:
+
+```
+cargo build --release -p stater    # at the repository root; the editor starts this engine
+cd editor
+npm install                        # first time only
+npm run tauri dev                  # reopens the last file (a new document the first time)
+LCEDITOR_OPEN=/abs/path/to/file.stater npm run tauri dev   # open a given file
+```
+
+Rebuild the engine (`cargo build --release -p stater`) after changing its code. To use an engine you started yourself
+(`cargo run --release -- --serve`), set `LCEDITOR_ENGINE=none`.
 Nothing plays at first. `⌘↵` evaluates the block under the cursor (a `state`, `fn`, `bus`, `let`, …) and
 `⌘⇧↵` evaluates the whole document; playback starts from the `entry` state.
 
