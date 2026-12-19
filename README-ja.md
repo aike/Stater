@@ -4,6 +4,7 @@
 
 音楽のジェネラティブなライブコーディングのための、ステート指向言語。Rust で実装されている。
 言語設計と意味論は [`docs/language.md`](./docs/language.md) に定義されている。
+初めての人は、音を出しながら 1 ステップずつ覚えられる [`docs/tutorial.md`](./docs/tutorial.md) から。
 
 ## ビルドと実行
 
@@ -134,6 +135,7 @@ crates/stater-core/   言語＋DSP＋ランタイム（ライブラリ。入出�
   src/runtime/        Engine 本体（ステート、on 節、遷移、ホットリロードの差分適用）
 crates/stater/        `stater` バイナリ（CLI、cpal によるオーディオ出力、notify によるファイル監視、ステータス行、`--serve` の lcp サーバー）
 editor/               専用ライブコーディングエディタ lceditor（Tauri + TypeScript）
+docs/tutorial.md      チュートリアル（日本語）
 docs/language.md      言語仕様書
 docs/protocol.md      エディタ⇔エンジンのプロトコル（L1、ライブコマンド、L2〔ノブ、ミュートとソロ〕を実装済み）
 docs/editor.md        エディタの仕様

@@ -4,6 +4,7 @@
 
 A state-oriented live coding language for generative music, implemented in Rust.
 The language design and semantics are specified in [`docs/language.md`](./docs/language.md).
+A step-by-step tutorial (in Japanese) is in [`docs/tutorial.md`](./docs/tutorial.md).
 
 ## Build & run
 
@@ -133,6 +134,7 @@ crates/stater-core/   language + DSP + runtime (library, no I/O)
   src/runtime/        the Engine: state instances, on-clauses, transitions, hot-reload diffing
 crates/stater/        the `stater` binary: CLI, cpal audio output, notify file watching, status line, `--serve` lcp server
 editor/               lceditor, the dedicated live-coding editor (Tauri + TypeScript)
+docs/tutorial.md      step-by-step tutorial (Japanese)
 docs/language.md      language specification
 docs/protocol.md      editor <-> engine protocol (L1, live commands and L2 — knobs, mute/solo — implemented)
 docs/editor.md        editor specification
