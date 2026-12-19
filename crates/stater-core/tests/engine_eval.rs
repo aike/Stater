@@ -592,3 +592,24 @@ fn removed_entry_is_forgotten() {
     eval_all(&mut e, &mut s, without, 2);
     assert_eq!(e.active_state_name(), Some("a"));
 }
+
+/// `on` の条件の時間（`5s`、`2bars`）は秒として `elapsed` と比べる
+#[test]
+fn elapsed_compares_with_time_literals() {
+    // 120bpm、1 小節 = 2 秒。条件は小節の頭で調べるので、5 秒を越えた最初の小節の頭（6 秒）で切り替わる
+    for (cond, at) in [("elapsed >= 5s", 6.0), ("elapsed >= 2bars", 4.0), ("elapsed >= 5000ms", 6.0), ("elapsed >= 5", 6.0)] {
+        let src = format!("tempo: 120\nstate a {{\n loop_bars: 1\n lane p {{}}\n on {cond} => goto(b, bar)\n}}\nstate b {{\n lane p {{}}\n}}\n");
+        let mut e = Engine::new_idle(PathBuf::from("."), SR);
+        let mut s = Session::new();
+        eval_all(&mut e, &mut s, &src, 1);
+        let mut switched = None;
+        for i in 0..(8.0 * SR) as usize {
+            e.process_sample();
+            if switched.is_none() && e.active_state_name() == Some("b") {
+                switched = Some(i as f64 / SR);
+            }
+        }
+        let t = switched.unwrap_or_else(|| panic!("{cond}: never switched"));
+        assert!((t - at).abs() < 0.01, "{cond}: switched at {t}s, expected {at}s");
+    }
+}

@@ -533,9 +533,11 @@ fn collect_controls(program: &Program) -> Vec<(String, ControlValue)> {
     out
 }
 
-fn eval_condition(expr: &Expr, loop_count: u64, bar: u32, elapsed: f64, rng: &mut SmallRng) -> f64 {
+/// `on` の条件を評価する。時間（`60s`、`4bars` など）は秒にして比べる（`elapsed` が秒なので）
+fn eval_condition(expr: &Expr, loop_count: u64, bar: u32, elapsed: f64, tempo: f64, rng: &mut SmallRng) -> f64 {
     match expr {
         Expr::Num(n) => *n,
+        Expr::Time(t) => graph::time_to_seconds(*t, tempo),
         Expr::Bool(b) => {
             if *b {
                 1.0
@@ -551,8 +553,8 @@ fn eval_condition(expr: &Expr, loop_count: u64, bar: u32, elapsed: f64, rng: &mu
         },
         Expr::Node(n) if n.namespace.is_none() && n.name == "random" && n.args.is_empty() => rng.gen::<f64>(),
         Expr::BinOp(l, op, r) => {
-            let lv = eval_condition(l, loop_count, bar, elapsed, rng);
-            let rv = eval_condition(r, loop_count, bar, elapsed, rng);
+            let lv = eval_condition(l, loop_count, bar, elapsed, tempo, rng);
+            let rv = eval_condition(r, loop_count, bar, elapsed, tempo, rng);
             match op {
                 BinOp::Add => lv + rv,
                 BinOp::Sub => lv - rv,
@@ -582,14 +584,14 @@ fn eval_condition(expr: &Expr, loop_count: u64, bar: u32, elapsed: f64, rng: &mu
             }
         }
         Expr::UnaryNot(e) => {
-            let v = eval_condition(e, loop_count, bar, elapsed, rng);
+            let v = eval_condition(e, loop_count, bar, elapsed, tempo, rng);
             if v == 0.0 {
                 1.0
             } else {
                 0.0
             }
         }
-        Expr::Neg(e) => -eval_condition(e, loop_count, bar, elapsed, rng),
+        Expr::Neg(e) => -eval_condition(e, loop_count, bar, elapsed, tempo, rng),
         _ => 0.0,
     }
 }
@@ -599,7 +601,7 @@ fn evaluate_on_clauses(inst: &StateInstance, rng: &mut SmallRng, pending: &mut O
     let bar = inst.transport.bar_in_loop();
     let elapsed = inst.transport.elapsed_seconds();
     for oc in &inst.on_clauses {
-        let v = eval_condition(&oc.condition, loop_count, bar, elapsed, rng);
+        let v = eval_condition(&oc.condition, loop_count, bar, elapsed, inst.tempo, rng);
         if v != 0.0 {
             *pending = Some(oc.action.clone());
             break;

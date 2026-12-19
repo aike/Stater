@@ -680,7 +680,7 @@ condition  := expr  // loop_count, elapsed, bar, random() などを含む論理�
 | 名前 | 型 | 説明 |
 |---|---|---|
 | `loop_count` | int | このステートに入ってから完了したループ回数 |
-| `elapsed` | time | このステートがアクティブになってからの経過時間 |
+| `elapsed` | time | このステートがアクティブになってからの経過時間。`60s`・`500ms`・`4bars` などの時間と比べられる（単位のない数は秒） |
 | `bar` | int | 現在のループ内の小節番号（0-indexed） |
 | `random()` | float | 0.0〜1.0 の一様乱数（評価のたびに新しい値） |
 
