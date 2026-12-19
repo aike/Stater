@@ -1,6 +1,8 @@
 import { EditorView, basicSetup } from "codemirror";
 import { stater } from "./lang/stater";
 import { oneDark } from "@codemirror/theme-one-dark";
+import { indentLess, insertTab } from "@codemirror/commands";
+import { indentUnit } from "@codemirror/language";
 import { EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { blocksExtension } from "./blocks";
 import { Decoration, type DecorationSet, keymap, type KeyBinding, type ViewUpdate } from "@codemirror/view";
@@ -47,6 +49,13 @@ export function createEditor(opts: EditorOptions): EditorView {
   extensions = [
     Prec.highest(keymap.of(opts.keys)),
     basicSetup,
+    // Tab はフォーカス移動ではなくタブ文字（幅 4）を入れる。複数行を選んでいるときは行ごと字下げ
+    keymap.of([
+      { key: "Tab", run: insertTab, preventDefault: true },
+      { key: "Shift-Tab", run: indentLess, preventDefault: true },
+    ]),
+    EditorState.tabSize.of(4),
+    indentUnit.of("\t"),
     stater(),
     oneDark,
     flashField,
