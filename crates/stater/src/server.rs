@@ -288,6 +288,11 @@ impl Server {
                     }),
                 )]
             }
+            // 前の文書で評価した定義（entry やステート）を忘れる。鳴っている音はそのまま
+            ClientMessage::DocOpen { id } => {
+                self.session = Session::new();
+                vec![lcp::ok(id, json!({})), self.block_state_notification()]
+            }
             ClientMessage::Eval { id, doc_version, text, target, path, .. } => self.eval(id, doc_version, &text, target, path),
             ClientMessage::CommandExec { id, text } => {
                 let call = match parse_command(text.trim()) {

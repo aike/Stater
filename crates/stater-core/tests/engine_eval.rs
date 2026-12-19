@@ -559,3 +559,36 @@ fn lane_settings_in_any_order() {
     let f = freq_estimate(&mut e, 0.05);
     assert!((f - 110.0).abs() < 25.0, "freq {f}");
 }
+
+/// 別の文書に切り替えたら（doc/open でセッションを作り直す）、前の文書の entry から鳴り始めない
+#[test]
+fn new_document_does_not_start_previous_entry() {
+    let old = "entry: intro\nstate intro {\n loop_bars: 1\n lane p {}\n}\n";
+    let new = "state main {\n loop_bars: 1\n lane p {}\n}\n";
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, old, 1);
+    assert_eq!(e.active_state_name(), Some("intro"));
+    e.hush(0.0);
+    assert!(e.active_state_name().is_none());
+
+    // 新しい文書：セッションは作り直す
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, new, 2);
+    assert_eq!(e.active_state_name(), Some("main"));
+}
+
+/// entry を消して評価し直したら、前の entry は使わない
+#[test]
+fn removed_entry_is_forgotten() {
+    let with_entry = "entry: b\nstate a {\n lane p {}\n}\nstate b {\n lane p {}\n}\n";
+    let without = "state a {\n lane p {}\n}\nstate b {\n lane p {}\n}\n";
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, with_entry, 1);
+    assert_eq!(e.active_state_name(), Some("b"));
+    e.hush(0.0);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, without, 2);
+    assert_eq!(e.active_state_name(), Some("a"));
+}

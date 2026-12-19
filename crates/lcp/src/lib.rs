@@ -195,6 +195,9 @@ pub enum ClientMessage {
         #[serde(default)]
         path: Option<String>,
     },
+    /// 別の文書に切り替えた（新規作成・別のファイルを開いた）。前の文書で評価した定義を忘れる
+    #[serde(rename = "doc/open")]
+    DocOpen { id: u64 },
     #[serde(rename = "eval", rename_all = "camelCase")]
     Eval {
         id: u64,
@@ -283,6 +286,7 @@ pub enum Incoming {
 const KNOWN_TYPES: &[&str] = &[
     "hello",
     "doc/analyze",
+    "doc/open",
     "eval",
     "command/exec",
     "transport/hush",

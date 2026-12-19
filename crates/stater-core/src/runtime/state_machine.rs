@@ -1244,9 +1244,8 @@ impl Engine {
         self.globals = graph::make_global_env(&program.lets, program.tempo);
         self.install_controls();
         self.tempo_default = program.tempo;
-        if self.entry.is_none() {
-            self.entry = program.entry.clone();
-        }
+        // entry はプログラムに従う（消えたら、前の entry を使い続けない）
+        self.entry = program.entry.clone();
 
         for state in &program.states {
             let old = self.state_defs.get(&state.name).cloned();
@@ -1319,9 +1318,6 @@ impl Engine {
         self.sync_controls(program, &[]);
         let effect = self.apply_reload(program)?;
         self.sync_controls(program, control_values);
-        if program.entry.is_some() {
-            self.entry = program.entry.clone();
-        }
 
         if self.active.is_none() {
             let name = self

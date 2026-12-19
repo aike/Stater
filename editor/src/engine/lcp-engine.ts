@@ -119,6 +119,9 @@ export class LcpEngine {
 
   /** 別のファイルを開いた・新規作成した */
   onDocReplaced() {
+    // エンジンに、前の文書で評価した定義（entry やステート）を忘れさせる。
+    // 忘れないと、停止中に全体を評価したとき、前の文書の entry から鳴り始めることがある
+    if (this.client.connected) this.client.request({ type: "doc/open" }).catch(() => {});
     this.versions.reset();
     const view = this.opts.view();
     view.dispatch({ effects: [clearBlocks.of(null), clearControls.of(null)] });
