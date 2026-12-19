@@ -12,3 +12,8 @@ license = "MIT"
 [profile.release]
 opt-level = 3
 lto = true
+
+# DSP は最適化なしだと非常に遅い（テストで曲を数十秒ぶん描画するのに時間がかかる）。
+# 開発ビルドとテストでも stater-core だけは軽く最適化する
+[profile.dev.package.stater-core]
+opt-level = 1
