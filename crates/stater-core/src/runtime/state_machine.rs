@@ -231,6 +231,8 @@ pub enum EngineEvent {
     Applied { ticket: u64, at_beat: f64 },
     /// 再生中のステートが変わった（None は停止）
     ActiveChanged { state: Option<String>, at_beat: f64 },
+    /// ステートが切り替わったので、レーンのソロとミュートを解除した（バスのミュートは残す）
+    LaneMixCleared,
     /// 予約中の遷移が変わった（None は予約なし）。`at_beat` は切り替わる見込みの通算拍
     NextChanged { next: Option<(String, f64)> },
     /// 再生位置（ステート、ループ回数、小節）が変わった。None は停止
@@ -309,6 +311,8 @@ pub struct StateInstance {
     /// レーンごとのミュートのゲイン（現在値と目標値。lanes と同じ並び）
     pub lane_gain: Vec<f32>,
     pub lane_target: Vec<f32>,
+    /// 出ていくステート（クロスフェードや残響の鳴り終わり）。ミュート・ソロの変更を受けず、いまの音量のまま鳴り終わる
+    pub mix_frozen: bool,
     /// レーンごとのレベルメーター（lanes と同じ並び）
     pub lane_meters: Vec<MeterAcc>,
 }
@@ -1112,6 +1116,7 @@ impl Engine {
             tail_only: false,
             lane_gain: Vec::new(),
             lane_target: Vec::new(),
+            mix_frozen: false,
             lane_meters: Vec::new(),
         })
     }
@@ -1443,7 +1448,7 @@ impl Engine {
         }
         let (muted, solo) = (&self.muted, &self.solo);
         let insts = self.active.iter_mut().chain(self.crossfade.as_mut().map(|c| &mut c.old));
-        for inst in insts {
+        for inst in insts.filter(|i| !i.mix_frozen) {
             inst.lane_target = inst
                 .lanes
                 .iter()
@@ -1676,6 +1681,18 @@ impl Engine {
                 }
                 self.active = Some(new_inst);
             }
+        }
+        // 出ていくステートは、いまのミュート・ソロのまま鳴り終わる
+        if let Some(c) = self.crossfade.as_mut() {
+            c.old.mix_frozen = true;
+        }
+        // レーンのソロ・ミュートは次のステートに持ち越さない（ソロのまま移ると解除しづらいため）。
+        // 次にそのステートに入るときは、元の音量で始まる
+        let lane_mutes = self.muted.iter().any(|id| !id.starts_with("bus:"));
+        if self.solo.is_some() || lane_mutes {
+            self.solo = None;
+            self.muted.retain(|id| id.starts_with("bus:"));
+            self.events.push(EngineEvent::LaneMixCleared);
         }
         self.refresh_lane_targets();
         self.events.push(EngineEvent::ActiveChanged { state: Some(target_name.clone()), at_beat: self.beat_clock });

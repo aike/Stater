@@ -521,6 +521,8 @@ export class LcpEngine {
         const states: Record<string, BlockView["state"]> = {};
         for (const b of m.blocks ?? []) states[b.id] = b.state;
         if ("solo" in m) this.solo = m.solo ?? null;
+        // ステートが切り替わるとエンジンがレーンのソロ・ミュートを外すので、それに合わせる
+        if (Array.isArray(m.muted)) this.mutedIds = new Set(m.muted);
         view.dispatch({
           effects: [setBlockStates.of(states), setSessionInfo.of({ solo: this.solo, next: m.next ?? null })],
         });

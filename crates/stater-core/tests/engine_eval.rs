@@ -152,6 +152,53 @@ fn mute_and_solo_lanes() {
     assert!(peak(&mut e, 0.2) > 0.6);
 }
 
+#[test]
+fn lane_solo_and_mute_do_not_carry_over_to_the_next_state() {
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    e.apply_eval(&parse_source(SRC).unwrap(), 1, &[], &[]).unwrap();
+    e.set_solo(Some("a.p".into()));
+    e.set_mute("a.p", true);
+    e.set_mute(&stater_core::runtime::bus_mute_id("verb"), true);
+    events(&mut e);
+    e.exec_command(parse_command("goto(b, immediate)").unwrap()).unwrap();
+    run(&mut e, 0.01);
+    assert_eq!(e.active_state_name(), Some("b"));
+    assert_eq!(e.solo(), None);
+    assert!(!e.is_muted("a.p"));
+    // バスのミュートは残す
+    assert!(e.is_muted(&stater_core::runtime::bus_mute_id("verb")));
+    let ev: Vec<_> = events(&mut e).into_iter().filter(|ev| !matches!(ev, EngineEvent::NextChanged { .. })).collect();
+    assert!(matches!(ev.as_slice(), [EngineEvent::LaneMixCleared, EngineEvent::ActiveChanged { state: Some(s), .. }] if s == "b"), "{ev:?}");
+    // 新しいステートのレーンが鳴る
+    let _ = peak(&mut e, 0.05);
+    assert!(peak(&mut e, 0.2) > 0.5);
+    // ソロもミュートもないときは通知しない
+    e.exec_command(parse_command("goto(a, immediate)").unwrap()).unwrap();
+    run(&mut e, 0.01);
+    assert!(!events(&mut e).iter().any(|ev| matches!(ev, EngineEvent::LaneMixCleared)));
+}
+
+#[test]
+fn outgoing_state_keeps_its_mute_while_fading_out() {
+    // b は無音なので、聞こえるのは出ていく a だけ
+    let src = SRC.replace("freq: 330) |> out", "freq: 330) |> gain(0.0) |> out");
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    e.apply_eval(&parse_source(&src).unwrap(), 1, &[], &[]).unwrap();
+    e.set_mute("a.p", true);
+    e.exec_command(parse_command("fadeto(b, 4bars)").unwrap()).unwrap();
+    run(&mut e, 2.1); // 次の小節で切り替わる
+    assert_eq!(e.active_state_name(), Some("b"));
+    assert!(!e.is_muted("a.p"));
+    // フェードアウト中の a はミュートのまま
+    assert!(peak(&mut e, 1.0) < 0.001);
+    // 次に a に入るときは元の音量（フェードが終わってから）
+    run(&mut e, 9.0);
+    e.exec_command(parse_command("goto(a, immediate)").unwrap()).unwrap();
+    let _ = peak(&mut e, 0.05);
+    let v = peak(&mut e, 0.2);
+    assert!((v - 0.1).abs() < 0.02, "a should sound again: {v}");
+}
+
 const BEAT_SRC: &str = "tempo: 120\nstate a {\n loop_bars: 1\n lane h {\n  pattern: beat(\"X...\")\n  rate: 1/4\n  voice { osc.sine(freq: 220) |> eg.perc(decay: 0.1) |> out }\n }\n}\n";
 
 /// 4 分音符（0.5 秒）ごとのピーク

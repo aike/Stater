@@ -583,6 +583,15 @@ impl Server {
                 };
                 vec![log_msg("info", msg), self.block_state_notification()]
             }
+            EngineEvent::LaneMixCleared => {
+                // エンジンと同じく、バス以外（レーン）のミュートとソロを外す
+                let lanes: Vec<String> = self.muted.iter().filter(|id| self.is_lane(id)).cloned().collect();
+                for id in lanes {
+                    self.muted.remove(&id);
+                }
+                self.solo = None;
+                vec![self.block_state_notification()]
+            }
             EngineEvent::NextChanged { next } => {
                 self.next = next;
                 vec![self.block_state_notification()]
@@ -813,6 +822,9 @@ impl Server {
     /// 拡張（protocol.md §6.4）：ブロックの状態が変わったときの通知
     fn block_state_notification(&self) -> Value {
         let blocks: Vec<Value> = self.blocks_json().into_iter().map(|b| json!({ "id": b.id, "state": b.state })).collect();
+        // 拡張：ミュート中のトラック（ソロで聞こえないだけのものは含まない）
+        let mut muted: Vec<&String> = self.muted.iter().collect();
+        muted.sort();
         // 拡張：予約中の遷移。ステート名をブロック ID に直す
         let next = self.next.as_ref().map(|(name, at_beat)| {
             let id = self
@@ -824,7 +836,7 @@ impl Server {
                 .unwrap_or_else(|| name.clone());
             json!({ "blockId": id, "atBeat": at_beat })
         });
-        json!({ "type": "block/state", "docVersion": self.doc_version, "blocks": blocks, "solo": self.solo, "next": next })
+        json!({ "type": "block/state", "docVersion": self.doc_version, "blocks": blocks, "solo": self.solo, "muted": muted, "next": next })
     }
 
     /// `sample("...")` のファイルがなければ警告を作る。探し方はエンジン（`BuildCtx::load_sample`）と同じで、

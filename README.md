@@ -46,7 +46,7 @@ Nothing plays at first. `⌘↵` evaluates the block under the cursor (a `state`
 | `⇧↵` | evaluate the block(s) touching the current line |
 | `⌘⇧↵` | evaluate the whole document |
 | `⌘L` | live command field (`fadeto(build, 8bars)` etc.; `↑` `↓` history, `Esc` back) |
-| `⌘M` / `⌘⇧M` | mute / solo the lane at the cursor (20 ms fade) |
+| `⌘M` / `⌘⇧M` | mute / solo the lane at the cursor (20 ms fade); cleared when the state changes |
 | `⌘1`–`⌘9` | switch to the n-th state at the next bar (same as ⌘-clicking it in the header) |
 | `⌘.` / `⌘⇧.` | hush / panic (also cuts reverb tails) |
 | `⌘=` (or `⌘+`) / `⌘-` / `⌘0` | font size up / down / reset |
