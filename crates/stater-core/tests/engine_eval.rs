@@ -505,3 +505,57 @@ fn keys_meter_only_after_a_pattern() {
     // c6 は範囲の上に出る
     assert!(frames.iter().any(|(_, v)| v[3] > 0.5), "above");
 }
+
+// ---- レーンの中身の省略 ----
+
+/// 1 秒あたりのゼロ交差から周波数を見積もる（モノラルの左だけ）
+fn freq_estimate(e: &mut Engine, seconds: f64) -> f64 {
+    let mut prev = 0.0f32;
+    let mut crossings = 0;
+    for _ in 0..(seconds * SR) as usize {
+        let (l, _) = e.process_sample();
+        if prev <= 0.0 && l > 0.0 {
+            crossings += 1;
+        }
+        prev = l;
+    }
+    crossings as f64 / seconds
+}
+
+fn start(src: &str) -> Engine {
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    e.apply_eval(&parse_source(src).unwrap(), 1, &[], &[]).unwrap();
+    e
+}
+
+#[test]
+fn empty_lane_plays_a_sine_at_440_once_a_bar() {
+    let mut e = start("tempo: 120\nentry: a\nstate a {\n loop_bars: 2\n lane l {}\n}\n");
+    // 小節（2 秒）の頭で鳴り、短く消える
+    assert!(peak(&mut e, 0.02) > 0.2);
+    let f = freq_estimate(&mut e, 0.05);
+    assert!((f - 440.0).abs() < 25.0, "freq {f}");
+    run(&mut e, 0.6);
+    assert!(peak(&mut e, 1.2) < 0.01, "should be quiet until the next bar");
+    assert!(peak(&mut e, 0.2) > 0.1, "next bar");
+}
+
+#[test]
+fn omitted_voice_follows_note_names_and_rate_defaults_to_sixteenths() {
+    // a3 = 220Hz、16 分音符 = 0.125 秒（120bpm）
+    let mut e = start("tempo: 120\nentry: a\nstate a {\n loop_bars: 1\n lane l { pattern: seq(a3, ~) }\n}\n");
+    let f = freq_estimate(&mut e, 0.1);
+    assert!((f - 220.0).abs() < 25.0, "freq {f}");
+    run(&mut e, 0.08);
+    // 2 ステップ目（休符）の後、3 ステップ目（0.25 秒）でまた鳴る
+    run(&mut e, 0.07);
+    assert!(peak(&mut e, 0.05) > 0.1);
+}
+
+#[test]
+fn lane_settings_in_any_order() {
+    let src = "tempo: 120\nentry: a\nstate a {\n loop_bars: 1\n lane l {\n  voice { osc.sine(freq: 110) |> eg.perc(decay: 0.1) |> out }\n  gate: 0.5\n  rate: 1/4\n }\n}\n";
+    let mut e = start(src);
+    let f = freq_estimate(&mut e, 0.05);
+    assert!((f - 110.0).abs() < 25.0, "freq {f}");
+}

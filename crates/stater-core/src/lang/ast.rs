@@ -236,11 +236,13 @@ pub struct VoiceOpts {
     pub glide: f64,
     /// 1 ステップのうち鍵盤を押している割合（エンベロープのリリースが始まるまで）
     pub gate: f64,
+    /// 音名のないステップ（x など）で `note` に使う音。`voice` を省略したレーンだけ A4
+    pub hit_note: Option<i32>,
 }
 
 impl Default for VoiceOpts {
     fn default() -> Self {
-        VoiceOpts { poly: 16, mono: false, glide: 0.0, gate: 1.0 }
+        VoiceOpts { poly: 16, mono: false, glide: 0.0, gate: 1.0, hit_note: None }
     }
 }
 
@@ -276,6 +278,8 @@ pub enum PatternExpr {
     Pending { choice: bool, items: Vec<PatItem> },
     /// 乱数を使うリストの関数を含む seq / choice。loop の頭ごとに、レーンの seed で計算し直す
     Dynamic { choice: bool, items: Vec<PatItem> },
+    /// `pattern:` を省略したとき：小節の頭で 1 回（ステップ数はレーンの `rate` から決まる）
+    Downbeat,
 }
 
 /// 名前を置き換える前のパターンの要素

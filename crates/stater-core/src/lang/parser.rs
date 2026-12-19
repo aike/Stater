@@ -22,6 +22,29 @@ impl std::error::Error for ParseError {}
 type PResult<T> = Result<T, ParseError>;
 
 /// ファイル全体を解析し、`def lane` を展開する（ファイルをそのまま鳴らすとき）
+/// `rate:` を省略したときの既定（16 分音符）
+pub const DEFAULT_RATE: (u32, u32) = (1, 16);
+
+/// `voice` を省略したときの既定：`osc.sine(freq: note.hz) |> eg.perc(decay: 0.2) |> gain(0.3) |> out`。
+/// 音名のないステップは A4（440Hz）で鳴る（`VoiceOpts::hit_note`）
+fn default_voice(span: Span) -> Pipeline {
+    let node = |ns: Option<&str>, name: &str, args: Vec<Arg>| NodeExpr {
+        namespace: ns.map(str::to_string),
+        name: name.to_string(),
+        args,
+        line: 0,
+        span,
+        tag: String::new(),
+    };
+    let hz = Expr::Member(Box::new(Expr::Ident("note".into())), "hz".into());
+    Pipeline(vec![
+        node(Some("osc"), "sine", vec![Arg::Named("freq".into(), hz)]),
+        node(Some("eg"), "perc", vec![Arg::Named("decay".into(), Expr::Num(0.2))]),
+        node(None, "gain", vec![Arg::Positional(Expr::Num(0.3))]),
+        node(None, "out", vec![]),
+    ])
+}
+
 pub fn parse_source(src: &str) -> Result<Program, String> {
     let mut p = parse_source_spanned(src).map_err(|e| e.to_string())?;
     crate::lang::expand::expand_program(&mut p)?;
@@ -444,39 +467,89 @@ impl Parser {
         Ok(LaneDecl { name, kind, from_def: None, span: self.span_from(start) })
     }
 
-    /// レーンの本体（`{` と `}` の間）
+    /// レーンの本体（`{` と `}` の間）。
+    /// `pattern:` `rate:` `voice { }` とボイスの設定（`poly:` など）があればトリガーモード（順不同、すべて省略可）。
+    /// 空の本体もトリガーモード。それ以外はパイプライン（連続モード）
     fn parse_lane_body(&mut self) -> PResult<LaneKind> {
-        let kind = if self.check_ident("pattern") {
-            self.advance();
-            self.expect(Token::Colon)?;
-            let pattern = if self.bind_setting("pattern") { PatternExpr::Seq(vec![]) } else { self.parse_pattern_expr()? };
-            let keys = if matches!(self.peek(), Token::Pipe) { Some(self.parse_keys_meter()?) } else { None };
-            if !self.check_ident("rate") {
-                return Err(self.err("expected 'rate' after 'pattern' in lane"));
-            }
-            self.advance();
-            self.expect(Token::Colon)?;
-            let rate = if self.bind_setting("rate") { (1, 4) } else { self.parse_rate_literal()? };
-            let (opts, seed) = self.parse_voice_opts()?;
-            if !self.check_ident("voice") {
-                return Err(self.err("expected 'voice' block after 'rate' in lane (settings allowed in between: poly, mono, glide, gate, seed)"));
-            }
-            self.advance();
-            self.expect(Token::LBrace)?;
-            let voice = self.parse_pipeline()?;
-            self.expect(Token::RBrace)?;
-            LaneKind::Triggered { pattern, rate, opts, voice, keys, seed }
-        } else {
-            let pipeline = self.parse_pipeline()?;
-            LaneKind::Continuous(pipeline)
+        let is_setting = |t0: &Token, t1: &Token| match t0 {
+            Token::Ident(n) if n == "voice" => matches!(t1, Token::LBrace),
+            Token::Ident(n) => matches!(n.as_str(), "pattern" | "rate" | "poly" | "mono" | "glide" | "gate" | "seed") && matches!(t1, Token::Colon),
+            _ => false,
         };
-        Ok(kind)
+        if !matches!(self.peek(), Token::RBrace) && !is_setting(self.peek(), self.peek_at(1)) {
+            return Ok(LaneKind::Continuous(self.parse_pipeline()?));
+        }
+        let lane_start = self.toks[self.pos].start;
+        let mut pattern: Option<PatternExpr> = None;
+        let mut rate: Option<(u32, u32)> = None;
+        let mut voice: Option<Pipeline> = None;
+        let mut keys = None;
+        let mut opts = VoiceOpts::default();
+        let mut seed = None;
+        loop {
+            let key = match self.peek() {
+                Token::RBrace => break,
+                Token::Ident(k) if is_setting(self.peek(), self.peek_at(1)) => k.clone(),
+                other => {
+                    return Err(self.err(format!(
+                        "expected 'pattern:', 'rate:', 'voice {{ ... }}' or a voice setting (poly, mono, glide, gate, seed) in lane, found {:?}",
+                        other
+                    )))
+                }
+            };
+            let given = match key.as_str() {
+                "pattern" => pattern.is_some(),
+                "rate" => rate.is_some(),
+                "voice" => voice.is_some(),
+                _ => false,
+            };
+            if given {
+                return Err(self.err(format!("'{}' is given twice in lane", key)));
+            }
+            match key.as_str() {
+                "pattern" => {
+                    self.advance();
+                    self.expect(Token::Colon)?;
+                    pattern = Some(if self.bind_setting("pattern") { PatternExpr::Seq(vec![]) } else { self.parse_pattern_expr()? });
+                    if matches!(self.peek(), Token::Pipe) {
+                        keys = Some(self.parse_keys_meter()?);
+                    }
+                }
+                "rate" => {
+                    self.advance();
+                    self.expect(Token::Colon)?;
+                    rate = Some(if self.bind_setting("rate") { (1, 4) } else { self.parse_rate_literal()? });
+                }
+                "voice" => {
+                    self.advance();
+                    self.expect(Token::LBrace)?;
+                    voice = Some(self.parse_pipeline()?);
+                    self.expect(Token::RBrace)?;
+                }
+                _ => self.parse_voice_opts(&mut opts, &mut seed)?,
+            }
+        }
+        let voice = match voice {
+            Some(v) => v,
+            None => {
+                // 音名のないステップ（x など）は A4（440Hz）で鳴らす
+                opts.hit_note = Some(69);
+                default_voice(self.span_from(lane_start))
+            }
+        };
+        Ok(LaneKind::Triggered {
+            // 省略時：小節の頭で 1 回
+            pattern: pattern.unwrap_or(PatternExpr::Downbeat),
+            rate: rate.unwrap_or(DEFAULT_RATE),
+            opts,
+            voice,
+            keys,
+            seed,
+        })
     }
 
-    /// `rate:` と `voice` の間の設定（順不同、省略可）
-    fn parse_voice_opts(&mut self) -> PResult<(VoiceOpts, Option<Box<Expr>>)> {
-        let mut o = VoiceOpts::default();
-        let mut seed = None;
+    /// ボイスの設定（`poly:` `mono:` `glide:` `gate:` `seed:`。続けて書いたものをまとめて読む）
+    fn parse_voice_opts(&mut self, o: &mut VoiceOpts, seed: &mut Option<Box<Expr>>) -> PResult<()> {
         loop {
             let key = match self.peek() {
                 Token::Ident(k) if matches!(k.as_str(), "poly" | "mono" | "glide" | "gate" | "seed") => k.clone(),
@@ -489,7 +562,7 @@ impl Parser {
             }
             match key.as_str() {
                 // 乱数の種：数・loop_count を使った式・knob()
-                "seed" => seed = Some(Box::new(self.parse_expr()?)),
+                "seed" => *seed = Some(Box::new(self.parse_expr()?)),
                 "poly" => {
                     let n = self.parse_int()?;
                     if !(1..=64).contains(&n) {
@@ -531,7 +604,7 @@ impl Parser {
                 _ => unreachable!(),
             }
         }
-        Ok((o, seed))
+        Ok(())
     }
 
     fn parse_rate_literal(&mut self) -> PResult<(u32, u32)> {

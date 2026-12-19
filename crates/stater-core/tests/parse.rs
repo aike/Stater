@@ -31,3 +31,24 @@ fn bang_live_command_is_rejected() {
     let src = "state a {\n    loop_bars: 1\n}\n! goto(a)\n";
     assert!(parse_source(src).is_err());
 }
+
+#[test]
+fn lane_contents_are_optional() {
+    use stater_core::lang::ast::{LaneKind, PatternExpr};
+    let lane = |body: &str| parse_source(&format!("state a {{\n lane l {{{}}}\n}}\n", body)).unwrap().states[0].lanes[0].kind.clone();
+    match lane("") {
+        LaneKind::Triggered { pattern: PatternExpr::Downbeat, rate: (1, 16), opts, voice, .. } => {
+            assert_eq!(opts.hit_note, Some(69));
+            assert_eq!(voice.0.len(), 4);
+        }
+        k => panic!("{k:?}"),
+    }
+    match lane(" rate: 1/8 pattern: seq(c4) ") {
+        LaneKind::Triggered { pattern: PatternExpr::Seq(_), rate: (1, 8), .. } => {}
+        k => panic!("{k:?}"),
+    }
+    // パイプラインは連続モードのまま
+    assert!(matches!(lane(" osc.sine(freq: 55) |> out "), LaneKind::Continuous(_)));
+    // 同じ設定を 2 回は書けない
+    assert!(parse_source("state a {\n lane l { rate: 1/8 rate: 1/4 }\n}\n").is_err());
+}

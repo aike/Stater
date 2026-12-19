@@ -19,6 +19,18 @@ pub enum CompiledPattern {
 
 impl CompiledPattern {
     /// `globals` は、beat のセル（`beat_key(id)`）を探すのに使う。なければテキストの値で作る
+    /// 省略したパターン（小節の頭で 1 回）を、1 ステップの拍数から `euclidean(1, 1 小節のステップ数)` にする
+    pub fn downbeat_steps(expr: &PatternExpr, step_beats: f64) -> PatternExpr {
+        match expr {
+            PatternExpr::Downbeat => {
+                // 1 小節は 4 拍
+                let steps = (4.0 / step_beats).round().clamp(1.0, 4096.0) as u32;
+                PatternExpr::Euclidean { hits: 1, steps, rotate: 0 }
+            }
+            other => other.clone(),
+        }
+    }
+
     pub fn compile(expr: &PatternExpr, globals: &Env) -> Self {
         Self::compile_seeded(expr, globals, &mut crate::lang::lists::SeedRng::new(0))
     }
@@ -47,6 +59,8 @@ impl CompiledPattern {
                 CompiledPattern::Euclidean(euclidean_bools(*hits as usize, *steps as usize, *rotate as usize))
             }
             PatternExpr::Prob(p, inner) => CompiledPattern::Prob(*p, Box::new(CompiledPattern::compile_seeded(inner, globals, rng))),
+            // レーンを作るときに downbeat_steps で置き換える。ここに来たら毎ステップ
+            PatternExpr::Downbeat => CompiledPattern::Seq(vec![PatternToken::Hit]),
         }
     }
 

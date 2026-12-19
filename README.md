@@ -104,6 +104,10 @@ lane bass {
 
 See `docs/language.md` §5.1.3 and §8.8, and `examples/synth.stater`.
 
+## Short lanes
+
+Everything inside a lane is optional. `pattern:` defaults to one hit at the start of each bar, `rate:` to `1/16`, and `voice` to a short sine blip at the note's pitch (440 Hz for steps without a note). So `lane ping {}` plays 440 Hz once a bar and `lane arp { pattern: seq(c4, e4, g4) }` plays a sine arpeggio in sixteenths. The settings may come in any order. See `docs/language.md` §5.1.
+
 ## Chords and scales
 
 A chord name such as `c4'm7` (root note, `'`, chord type) is a list of notes: `seq(c4'm7)` plays them one by one, `choice(c4'm7)` picks one each step. `<...>` packs notes into one chord played together: `seq(<a3'm7>, <a2, d3'7>)`. `scale(a3, minor, octaves: 2)` is the notes of a scale, and `chords("Am7 D7 | Gmaj7")` writes a chord progression, one chord per step. `[e4, g#4]` is a list of notes, and `let` can name notes, lists and chords for use in patterns: `let jimihen_code = <[e4, g#4, d5, g5]>` then `seq(jimihen_code, ~)`.

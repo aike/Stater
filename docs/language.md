@@ -335,7 +335,7 @@ lane_body     := continuous_graph | triggered_body
 
 continuous_graph := pipeline
 
-triggered_body := pattern_stmt rate_stmt voice_opt* voice_block
+triggered_body := (pattern_stmt | rate_stmt | voice_opt | voice_block)*   // 順不同、それぞれ 1 回まで、すべて省略可
 pattern_stmt    := "pattern" ":" pattern_expr
 rate_stmt       := "rate" ":" rate_literal
 voice_opt       := "poly" ":" integer | "mono" ":" ("true" | "false")
@@ -346,6 +346,19 @@ pipeline        := node_expr ("|>" node_expr)*
 node_expr       := identifier ("." identifier)? "(" arg_list? ")"
 arg_list        := arg ("," arg)*
 arg             := identifier ":" expr
+```
+
+レーンの本体が `pattern:` `rate:` `voice { ... }` かボイスの設定（§5.1.3）だけでできていれば（空でもよい）トリガーモード、それ以外はパイプライン（連続モード）。トリガーモードの項目は順不同で、すべて省略できる。省略したときの既定：
+
+| 項目 | 既定 |
+|---|---|
+| `pattern:` | 小節の頭で 1 回（`rate` から 1 小節のステップ数を決め、`euclidean(1, ステップ数)` にする） |
+| `rate:` | `1/16` |
+| `voice` | 正弦波：`osc.sine(freq: note.hz) \|> eg.perc(decay: 0.2) \|> gain(0.3) \|> out`。音名のあるステップはその高さ、`x` など音名のないステップは A4（440Hz） |
+
+```stater
+lane ping {}                               // 小節の頭で 440Hz を 1 回
+lane arp { pattern: seq(c4, e4, g4, e4) }  // 16 分音符で正弦波のアルペジオ
 ```
 
 #### 5.1.1 連続モードの例
@@ -377,7 +390,7 @@ lane bass {
 
 #### 5.1.3 ボイスの管理（`poly` / `mono` / `glide` / `gate` / `seed`）
 
-トリガーモードのレーンは、`rate` と `voice` の間に、ボイスの鳴らし方を書ける（順不同、すべて省略可）。
+トリガーモードのレーンには、ボイスの鳴らし方を書ける（順不同、すべて省略可）。
 
 | 設定 | 既定 | 説明 |
 |---|---|---|

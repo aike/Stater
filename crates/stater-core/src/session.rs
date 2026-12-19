@@ -437,7 +437,7 @@ impl KnobCtx<'_> {
                 PatternExpr::Seq(t) if t.is_empty() => None,
                 PatternExpr::Seq(t) | PatternExpr::Choice(t) => Some(t.iter().any(|t| matches!(t, PatternToken::Pitch(_) | PatternToken::Chord(_)))),
                 PatternExpr::Prob(_, inner) => pitched(inner),
-                PatternExpr::Euclidean { .. } | PatternExpr::Beat(_) => Some(false),
+                PatternExpr::Euclidean { .. } | PatternExpr::Beat(_) | PatternExpr::Downbeat => Some(false),
                 PatternExpr::Pending { .. } => None,
                 PatternExpr::Dynamic { items, .. } => Some(!crate::lang::lists::possible_notes(items).is_empty()),
             }

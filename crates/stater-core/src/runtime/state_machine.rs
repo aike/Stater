@@ -621,6 +621,8 @@ fn build_one_lane(
             Ok(LaneRuntime::Continuous(chain))
         }
         LaneKind::Triggered { pattern, rate, opts, voice, keys, seed } => {
+            let beats = graph::rate_literal_beats(rate.0, rate.1);
+            let pattern = &CompiledPattern::downbeat_steps(pattern, beats);
             let compiled = CompiledPattern::compile(pattern, globals);
             let mut fx_env = globals.clone();
             fx_env.insert("note".to_string(), EnvVal::Pitch(Pitch { midi: 60 }));
@@ -630,7 +632,6 @@ fn build_one_lane(
                 None => (None, String::new()),
             };
             let auto_vel = is_beat(pattern) && !uses_vel(voice, build_ctx.fns, 0);
-            let beats = graph::rate_literal_beats(rate.0, rate.1);
             let step_seconds = beats * 60.0 / tempo;
             let step_samples = (step_seconds * sample_rate).max(1.0);
             let mut t = TriggeredLaneState {
@@ -843,6 +844,8 @@ fn process_instance(
                                 PatternToken::Num(v) => v as f32,
                                 _ => 1.0,
                             };
+                            // voice を省略したレーンでは、音名のないステップも A4 で鳴らす
+                            let pitch = pitch.or(t.opts.hit_note.map(|midi| Pitch { midi }));
                             let mut env = globals.clone();
                             if let Some(p) = pitch {
                                 env.insert("note".to_string(), EnvVal::Pitch(p));

@@ -105,6 +105,10 @@ lane bass {
 
 `docs/language.md` §5.1.3・§8.8 と `examples/synth.stater` を参照。
 
+## 短いレーン
+
+レーンの中身はすべて省略できる。`pattern:` の既定は小節の頭で 1 回、`rate:` は `1/16`、`voice` は音名の高さで短く鳴る正弦波（音名のないステップは 440Hz）。`lane ping {}` で小節ごとに 440Hz が 1 回鳴り、`lane arp { pattern: seq(c4, e4, g4) }` で 16 分音符の正弦波のアルペジオになる。項目は順不同で書ける。`docs/language.md` §5.1 を参照。
+
 ## 和音とスケール
 
 `c4'm7` のような和音の名前（根音、`'`、和音の種類）は音のリストになる。`seq(c4'm7)` は 1 音ずつ並べて鳴らし、`choice(c4'm7)` はステップごとに 1 音を選ぶ。`<...>` でまとめると同時に鳴らす和音になる（`seq(<a3'm7>, <a2, d3'7>)`）。`scale(a3, minor, octaves: 2)` はスケールの音、`chords("Am7 D7 | Gmaj7")` はコード進行（1 和音で 1 ステップ）。`[e4, g#4]` は音のリスト。`let` で音・リスト・和音に名前を付けてパターンで使える（`let jimihen_code = <[e4, g#4, d5, g5]>` と書いて `seq(jimihen_code, ~)`）。
