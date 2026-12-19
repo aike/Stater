@@ -33,7 +33,7 @@
 |---|---|---|---|
 | 1 | 位置の単位の既定（§4.1） | UTF-8 のバイト単位（エンジンを Rust で書くなら楽）か、UTF-16（エディタ側の JS で楽）か。変換はエディタが担う | UTF-8 |
 | 2 | 評価の既定（§6.2） | 複数ブロックを評価したとき、1 つでも失敗したら何も反映しない（`atomic: true`）方式を既定にするか。反映するタイミング（量子化）の既定を `bar`（小節頭）と `now`（即時）のどちらにするか | 失敗時は反映しない、反映は小節頭。ただし言語に反映の規則がある場合はそちらを優先する（2026-12-18）。Stater では言語仕様 §7.2 のとおり、再生中のステートの構造の変更はループの終わり、`on` 節は小節頭で反映する。Stater エンジンは `capabilities.quantize` を空にし、`quantize` の指定を無視する |
-| 3 | 無名ブロックの ID（§6.1） | 本文から作るハッシュ値なら、上にブロックを追加してもずれない。ただし本文を編集すると ID が変わり、ミュート状態が引き継がれない | Stater では不要（2026-12-18）。トップレベル項目もレーンもすべて名前を持つ（`tempo` と `entry` はキーワードを ID にする）。無名ブロックを持つ言語のために、規則は §6.1 のまま残す |
+| 3 | 無名ブロックの ID（§6.1） | 本文から作るハッシュ値なら、上にブロックを追加してもずれない。ただし本文を編集すると ID が変わり、ミュート状態が引き継がれない | Stater では不要（2026-12-18）。トップレベル項目もレーンもすべて名前を持つ（`tempo`・`entry`・`samples` はキーワードを ID にする）。無名ブロックを持つ言語のために、規則は §6.1 のまま残す |
 | 4 | Strudel の扱い（§1.3） | 現行のコメント注釈方式のまま互換モードとして残すか、廃止するか | **廃止**（2026-12-18。Stater リポジトリへの統合時に削除済み） |
 | 5 | コントロールの記法（§8.4） | `1200 ~ 80..8000 exp` のような範囲付きリテラルを言語側で採用するか（参考例であり、決定は言語設計側）。現行のコメント注釈方式も併用するか | **決定**（2026-12-18）。Stater は関数の形 `knob(値, 最小..最大, exp)` を採用（言語仕様 §6.1）。コメント注釈は廃止し、エディタは解析しない |
 | 6 | エンジンの起動（§3.1） | エディタが子プロセスとして起動・管理する方式を既定にするか、別途起動したエンジンに接続する方式にするか | Tauri の sidecar として別プロセスで起動。オーディオスレッドの障害がエディタに波及せず、CLI 単体での演奏も残せる。**実装済み**（`editor/src-tauri/src/engine.rs`）。配布用の同梱（`externalBin`）は未対応 |
@@ -106,6 +106,7 @@
 - 既定の接続先は `ws://127.0.0.1:7770/lcp`。エディタの設定で変更できる。**待ち受けは localhost のみ**とする。
 - 任意で、エディタがエンジンを子プロセスとして起動できる（設定 `engine.command`）。この場合も通信は WebSocket で行う。
 - 切断されたら、エディタは 0.5 → 1 → 2 → 4 秒（以後 4 秒間隔）で再接続を試みる。
+- **Stater の場合**（実装済み）：`stater --serve [--port N]` で待ち受ける。lceditor は設定 `engine.command` ではなく、Tauri の sidecar として `stater --serve --exit-with-stdin` を起動する（§0.2 #6）。同時に受け付けるエディタは 1 つで、新しい接続が来たら古い接続を閉じる。`Origin` ヘッダがエディタ（`tauri://localhost` など、または `http://localhost:*`・`http://127.0.0.1:*`）以外の接続は拒否する。
 
 ### 3.2 フレーム
 
@@ -254,6 +255,8 @@
   "diagnostics": [ { "severity": "error", "range": {...}, "message": "...", "source": "eval", "blockId": "bass" } ] }
 ```
 
+- Stater の場合：対象に構文エラーがあれば `parse_error`（何も反映しない）、`target.blocks` に存在しない ID があれば `unknown_block` を返す。
+
 **失敗時の保証**：失敗したブロック（`atomic:true` なら対象のすべて）は、**直前に正しく動いていた版を鳴らし続ける**。
 
 ### 6.3 `eval/applied`（エンジン → エディタ、通知）
@@ -275,7 +278,7 @@
 ```
 
 - エディタは ID で対応付けて表示を更新する（位置は含まないので、版の変換は不要）。
-- Stater の場合：再生中のステートが `live`、それ以外のステートは `idle`。`fn`・`let`・`bus`・`tempo`・`entry` は、評価済みなら `live`。レーン（子ブロック）は、ミュート中またはソロで聞こえないとき `muted`、それ以外は親に従う。
+- Stater の場合：再生中のステートが `live`、それ以外のステートは `idle`。`fn`・`let`・`def lane`・`bus`・`tempo`・`entry`・`samples` は、評価済みなら `live`（ミュート中のバスは `muted`）。レーン（子ブロック）は、ミュート中またはソロで聞こえないとき `muted`、それ以外は親が `live`・`pending` ならそれに従い、ほかは `idle`。
 - 拡張：`"solo": "intro.pad" | null` を付け、現在ソロ中のブロックを知らせる。`"muted": [ID…]` でミュート中のトラック（ソロで聞こえないだけのものは含まない）を知らせる。
 - 拡張：`"next": { "blockId": "drop", "atBeat": 64 } | null` を付け、予約中の遷移（切り替わる先と、切り替わる見込みの通算拍）を知らせる。予約が変わったとき（予約された、実行された、取り消された）にも `block/state` を送る。Stater では `goto`・`fadeto`・`on` 節・`block/play` による遷移が対象。
 
@@ -310,7 +313,7 @@
 
 ```jsonc
 → { "type": "command/exec", "id": 60, "text": "fadeto(build, 8bars)" }
-← { "type": "result", "id": 60, "ok": true, "message": "fadeto build (starts at beat 132.0)" }
+← { "type": "result", "id": 60, "ok": true, "message": "fadeto build (from next bar)" }
 ← { "type": "result", "id": 60, "ok": false, "error": { "code": "command_failed", "message": "unknown state 'buidl'" } }
 ```
 
@@ -372,7 +375,7 @@
    - したがって、評価した後に上にノブを書き足しても、既存のノブは評価時の ID のまま動作する。
    - まだ評価していない新しいノブは、範囲マーカーがないので**半透明の「未評価」表示**にし、`control/set` を送らない（テキストの書き換えだけ行う）。
 
-- **Stater の場合**（実装済み）：パスは `<ステート>.<レーン>.<ノード>.<引数名または位置>`（例：`intro.pad.filter.lowpass.cutoff`、`intro.pad.gain.0`）。`fn`・`bus` の中では `<名前>.<ノード>.<引数>`。`knob(..., name: x)` と書けば `<ブロック>.x`。同じ ID が重なったら 2 つ目以降に `~2` などを付ける。ノブの値の書き換えだけで評価しても構造の変更とはみなさず、すぐに反映する。
+- **Stater の場合**（実装済み）：パスは `<ステート>.<レーン>.<ノード>.<引数名または位置>`（例：`intro.pad.filter.lowpass.cutoff`、`intro.pad.gain.0`）。`fn`・`bus`・`def lane` の中では `<名前>.<ノード>.<引数>`。`knob(..., name: x)` と書けば `<ブロック>.x`。同じ ID が重なったら 2 つ目以降に `~2` などを付ける。ノブの値の書き換えだけで評価しても構造の変更とはみなさず、すぐに反映する。
 
 ### 8.4 記法の例（参考。決定は言語設計側）
 
@@ -429,6 +432,7 @@ osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(
 
 - 同じエラーは 1 秒間隔で集約し、回数を `count` で送る（ログの洪水を防ぐ）。
 - エディタは、該当範囲に波線とホバー表示を付ける。そのブロックを再評価したら消す。
+- Stater エンジンはまだ送らない。見つからないサンプルは `analyze` の診断（`warning`、`source: "parse"`）で、見つからない・読めないサンプルは評価したときの `log`（`level: "error"`）で知らせる（音は止めず、そのサンプルは無音になる）。
 
 ### 9.3 `log`（エンジン → エディタ、通知）
 
@@ -510,7 +514,7 @@ osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(
 `master` という ID は、エンジン全体の出力として予約する。
 
 - **トラックのメーター（拡張、実装済み）**：Stater は、ミキサーのトラック（`mixer: true` のブロック。レーンとバス）ごとに、ブロック ID と同じ ID の `level` メーターを `analyze` の `meters` で報告する。`placement` は `"track"`（本文には描かず、ヘッダなどのトラック表示に付ける）。`master` も報告する。
-- **本文中のメーター（実装済み）**：Stater では、パイプラインの途中に置く素通しのノード `meter.level()`・`meter.scope()`・`meter.spectrum()` がメーターになる（[language.md](./language.md) §6.2）。範囲はノードの呼び出し全体、`placement` は `"replace"`。ID は `<ステート>.<レーン>.meter.<種類>`（バスでは `<バス>.meter.<種類>`）。`name: x` を付けると `<ブロック>.x`。重なったら `~2` などを付ける。voice の中に置いたものは、鳴っているボイスの合計を測る。`pattern: ... |> meter.keys()` は鳴らした音の鍵盤（kind `"keys"`）で、範囲は `|> meter.keys(...)` 全体、ID は `<ステート>.<レーン>.meter.keys`（`def lane` の中なら `<def名>.meter.keys`）。
+- **本文中のメーター（実装済み）**：Stater では、パイプラインの途中に置く素通しのノード `meter.level()`・`meter.scope()`・`meter.spectrum()` がメーターになる（[language.md](./language.md) §6.2）。範囲はノードの呼び出し全体、`placement` は `"replace"`。ID は `<ステート>.<レーン>.meter.<種類>`（`bus`・`fn`・`def lane` では `<名前>.meter.<種類>`）。`name: x` を付けると `<ブロック>.x`。重なったら `~2` などを付ける。voice の中に置いたものは、鳴っているボイスの合計を測る。`pattern: ... |> meter.keys()` は鳴らした音の鍵盤（kind `"keys"`）で、範囲は `|> meter.keys(...)` 全体、ID は `<ステート>.<レーン>.meter.keys`（`def lane` の中なら `<def名>.meter.keys`）。
 - Stater エンジンは `rate` を無視し、約 30Hz で送る。トラックのメーターの値はフェーダー（ミュート）の後。鳴っていないトラックやメーターは 0 を送る。
 
 ### 11.3 バイナリフレーム
@@ -604,6 +608,8 @@ osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(
 
 - `protocol` の上位番号（`lcp/0.x` の x）が合わない場合、エンジンは `ok:false, code:"protocol_mismatch"` を返す。
 - エディタは、`capabilities` で false の機能の UI を出さない。
+- 拡張 capabilities：`mute`（`block/mute`・`block/solo` に対応）、`transport`（§10.1 の拡張フィールドと、§11.2 のトラックのメーター）、`play`（§7 の `block/play`）、`blockLabels`（§7）。
+- **Stater の場合**（実装済み）：`positionEncodings` に `"utf-8"` がなければ `protocol_mismatch` を返す。`token` と `client` は見ない。`session` は `id` だけ（`startedAt` なし）。`welcome` の直後に `block/state`（§6.4）と `transport`（§10.1）を送る。
 
 ### 13.2 接続後の手順
 
@@ -616,6 +622,7 @@ osc.saw(freq: 110) |> filter.lowpass(cutoff: knob(800, 100..5000, exp)) |> gain(
 
 - `session.id` が前回と変わっていたら、エンジンが再起動したと判断する。
 - エディタは「前回 live だったブロック」の一覧を出し、`⌘↵` で一括して再評価できるようにする。**自動では再評価しない**（予期しない発音を避けるため）。
+- lceditor の場合（実装済み）：一覧は出さず、エンジンが再起動したことをログに出し、ブロックとコントロールの表示を消す。全体の再評価は `⌘⇧↵`（`⌘↵` はカーソルのあるブロックの評価）。
 
 ### 13.4 エンジン状態の問い合わせ
 

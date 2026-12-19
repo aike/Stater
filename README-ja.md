@@ -69,7 +69,7 @@ LCEDITOR_OPEN=/abs/path/to/file.stater npm run tauri dev   # ファイルを指�
 
 保存していない変更は、3 秒ごとにファイルの隣の `.<名前>.autosave` に自動保存される。保存せずに終了した場合は、次にそのファイルを開いたときに復元するか尋ねる。
 
-ノブ：数値を書く場所に `knob(値, 最小..最大, exp)` と書く（例：`cutoff: knob(800, 100..5000, exp)`）。一度評価すれば、回すとすぐ音が変わり、値はテキストに書き戻される。リズムは `pattern: beat("x.x. x.xX")` と書くと TR-606 のようなボタンの列になる（クリックでオン／オフ、Shift+クリックでアクセント）。`docs/language.md` §6.1 と `examples/knobs.stater` を参照。ノブ・ボタン・メーター・バス・ステートの遷移をまとめて試すには `examples/showcase.stater`。
+ノブ：数値を書く場所に `knob(値, 最小..最大, exp)` と書く（例：`cutoff: knob(800, 100..5000, exp)`）。一度評価すれば、回すとすぐ音が変わり、値はテキストに書き戻される。リズムは `pattern: beat("x.x. x.xX")` と書くと TR-606 のようなボタンの列になる（クリックでオン／オフ、Shift+クリックでアクセント）。`docs/language.md` §6.1・§5.2.1 と `examples/knobs.stater` を参照。ノブ・ボタン・メーター・バス・ステートの遷移をまとめて試すには `examples/showcase.stater`。
 
 上部のヘッダには、ステートの一覧（予約中の遷移とその残り小節数を含む）、テンポ・ループ内の小節・`loop_count`・全体のメーター、再生中のステートのレーンとバスの一覧（レベルメーター付き。M / S でミュート／ソロ）が出る。小節の中の拍の点と、`beat(...)` のボタン列の再生位置は、エンジンの時計に合わせて動く。
 
@@ -95,12 +95,14 @@ stater samples list dirt      # フォルダとファイル数
 `synth.va(...)` はバーチャルアナログのポリシンセの 1 ボイス。オシレーター 2 つ（PolyBLEP。ユニゾン、サブ、ノイズ、シンク、FM、リング）、ZDF のラダー / SVF フィルター、アンプとフィルターのエンベロープ、LFO、それに最初から載っているディレイとリバーブ（非常に長い残響、フリーズ、シマー）。プリセットは音色とエフェクトの組で、`warm_pad` `brass` `pluck` `lead` `bass` `strings` `bell` `sweep` `shimmer_pad` がある。書いた引数がプリセットより優先される。トリガーモードのレーンには `rate:` と `voice` の間に `poly:` `gate:` `mono:` `glide:` を書ける。
 
 ```stater
-lane bass {
-    pattern: seq(a1, ~, a1, a2, ~, a1, g1, ~)
-    rate: 1/8
-    mono: true
-    glide: 0.05
-    voice { synth.va(preset: bass, cutoff: knob(160, 60..1200, exp)) |> out }
+state main {
+    lane bass {
+        pattern: seq(a1, ~, a1, a2, ~, a1, g1, ~)
+        rate: 1/8
+        mono: true
+        glide: 0.05
+        voice { synth.va(preset: bass, cutoff: knob(160, 60..1200, exp)) |> out }
+    }
 }
 ```
 
@@ -112,9 +114,9 @@ lane bass {
 
 ## 和音とスケール
 
-`c4'm7` のような和音の名前（根音、`'`、和音の種類）は音のリストになる。`seq(c4'm7)` は 1 音ずつ並べて鳴らし、`choice(c4'm7)` はステップごとに 1 音を選ぶ。`<...>` でまとめると同時に鳴らす和音になる（`seq(<a3'm7>, <a2, d3'7>)`）。`scale(a3, minor, octaves: 2)` はスケールの音、`chords("Am7 D7 | Gmaj7")` はコード進行（1 和音で 1 ステップ）。`[e4, g#4]` は音のリスト。`let` で音・リスト・和音に名前を付けてパターンで使える（`let jimihen_code = <[e4, g#4, d5, g5]>` と書いて `seq(jimihen_code, ~)`）。
+`c4'm7` のような和音の名前（根音、`'`、和音の種類）は音のリストになる。`seq(c4'm7)` は 1 音ずつ並べて鳴らし、`choice(c4'm7)` はステップごとに 1 音を選ぶ。`<...>` でまとめると同時に鳴らす和音になる（`seq(<a3'm7>, <a2, d3'7>)`）。`scale(a3, minor, octaves: 2)` はスケールの音、`chords("Am7 D7 | Gmaj7")` はコード進行（1 和音で 1 ステップ）。`[e4, g#4]` は音のリスト。`let` で音・リスト・和音に名前を付けてパターンで使える（`let jimihen_code = <[e4, g#4, d5, g5]>` と書いて `seq(jimihen_code, ~)`）。`docs/language.md` §5.2.2 を参照。
 
-リストを作り変える関数：`pick`・`deal`・`shuffle`・`walk`・`rep`・`rev`・`rotate`・`updown`・`stutter`・`interleave`・`transpose`・`oct`・`take`・`drop`（例：`seq(pick(scale(a3, minor), 8))`、`seq(rep(<a3'm7>, 3), rep(~, 5))`）。乱数（これらと `choice`・`prob`）はレーンの `seed:` から作るので、毎回の loop で同じ並びになる。`seed: loop_count` で loop ごとに変わり、`seed: knob(3, 0..99)` でノブを回して並びを聴き比べられる。`docs/language.md` §5.2.3 を参照。`docs/language.md` §5.2.2 を参照。
+リストを作り変える関数：`pick`・`deal`・`shuffle`・`walk`・`rep`・`rev`・`rotate`・`updown`・`stutter`・`interleave`・`transpose`・`oct`・`take`・`drop`（例：`seq(pick(scale(a3, minor), 8))`、`seq(rep(<a3'm7>, 3), rep(~, 5))`）。乱数（これらと `choice`・`prob`）はレーンの `seed:` から作るので、毎回の loop で同じ並びになる。`seed: loop_count` で loop ごとに変わり、`seed: knob(3, 0..99)` でノブを回して並びを聴き比べられる。`docs/language.md` §5.2.3 を参照。
 
 ## レーンの再利用（`def lane`）
 
@@ -137,7 +139,7 @@ crates/stater/        `stater` バイナリ（CLI、cpal によるオーディ�
 editor/               専用ライブコーディングエディタ lceditor（Tauri + TypeScript）
 docs/tutorial.md      チュートリアル（日本語）
 docs/language.md      言語仕様書
-docs/protocol.md      エディタ⇔エンジンのプロトコル（L1、ライブコマンド、L2〔ノブ、ミュートとソロ〕を実装済み）
+docs/protocol.md      エディタ⇔エンジンのプロトコル（L1、ライブコマンド、L2〔ノブ、ミュートとソロ〕、L3〔時計、メーター〕を実装済み）
 docs/editor.md        エディタの仕様
 examples/             .stater のサンプル
 ```
@@ -165,14 +167,11 @@ examples/             .stater のサンプル
   `goto` は新規トリガーを止めつつ、鳴っている音は自然にリリースして消える
   べきとされる。これは実装済み（トリガー駆動レーンは新しいボイスのスケジュ
   ールを停止し、連続モードのレーンは即座にミュートされ、既存のボイスは
-  エンベロープ／サンプルのテールを鳴らし切る）だが、8秒のセーフティ上限を
-  設けている。
+  エンベロープ／サンプルのテールを鳴らし切る）だが、セーフティ上限を設けて
+  いる（最低 8 秒。リバーブの残響が鳴っている間は延ばし、最長 5 分）。
 - **進行中のクロスフェードへの割り込み**（新たな遷移によって上書きすること）
   は未実装。新しい遷移リクエストはキューに入り、現在進行中のクロスフェード
   が完了した時点で適用される。
 - **`fx.reverb` / `fx.chorus`** は、参照実装と厳密にチューニング比較していない、
   コンパクトな自作実装である（4コム+2オールパスのSchroeder型リバーブ、
   単一の変調ディレイラインによるコーラス）。
-- **`let` の配列リテラル**（例: `let scale = [0, 2, 3, ...]`）はパース
-  はされるが、まだどこからも参照・利用されていない — 仕様書自体、これを
-  将来向けの記述として位置づけている（§4.2）。

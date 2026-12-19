@@ -68,7 +68,7 @@ Nothing plays at first. `⌘↵` evaluates the block under the cursor (a `state`
 
 Unsaved changes are autosaved every 3 seconds to `.<name>.autosave` next to the file; if the editor quits without saving, it offers to restore them the next time the file is opened.
 
-Knobs: write `knob(value, min..max, exp)` wherever a number goes (e.g. `cutoff: knob(800, 100..5000, exp)`). Evaluate once, then turning the knob changes the sound immediately and writes the value back into the text. For rhythms, `pattern: beat("x.x. x.xX")` shows a TR-606-style row of step buttons (click: on/off, Shift+click: accent). See `docs/language.md` §6.1 and `examples/knobs.stater`. `examples/showcase.stater` puts knobs, step buttons, meters, buses and state transitions together.
+Knobs: write `knob(value, min..max, exp)` wherever a number goes (e.g. `cutoff: knob(800, 100..5000, exp)`). Evaluate once, then turning the knob changes the sound immediately and writes the value back into the text. For rhythms, `pattern: beat("x.x. x.xX")` shows a TR-606-style row of step buttons (click: on/off, Shift+click: accent). See `docs/language.md` §6.1 and §5.2.1, and `examples/knobs.stater`. `examples/showcase.stater` puts knobs, step buttons, meters, buses and state transitions together.
 
 The header lists the states (with any pending transition and the bars left until it), tempo, bar within the loop, `loop_count` and a master meter, plus the lanes of the playing state and the buses, each with a level meter (M / S buttons mute / solo). Beat dots and the playing step of each `beat(...)` row follow the engine's clock.
 
@@ -94,12 +94,14 @@ Stater searches, in order: the document's `samples: "./kit", ...` folders, `$STA
 `synth.va(...)` is a polyphonic virtual-analog synth voice: two PolyBLEP oscillators (unison, sub, noise, sync, FM, ring), a ZDF ladder / SVF filter, amp and filter envelopes, an LFO, and a built-in delay and reverb (very long decays, freeze, and shimmer). Presets bundle the sound and its effects: `warm_pad`, `brass`, `pluck`, `lead`, `bass`, `strings`, `bell`, `sweep`, `shimmer_pad`; any argument overrides the preset. Triggered lanes take `poly:`, `gate:`, `mono:` and `glide:` between `rate:` and `voice`.
 
 ```stater
-lane bass {
-    pattern: seq(a1, ~, a1, a2, ~, a1, g1, ~)
-    rate: 1/8
-    mono: true
-    glide: 0.05
-    voice { synth.va(preset: bass, cutoff: knob(160, 60..1200, exp)) |> out }
+state main {
+    lane bass {
+        pattern: seq(a1, ~, a1, a2, ~, a1, g1, ~)
+        rate: 1/8
+        mono: true
+        glide: 0.05
+        voice { synth.va(preset: bass, cutoff: knob(160, 60..1200, exp)) |> out }
+    }
 }
 ```
 
@@ -111,9 +113,9 @@ Everything inside a lane is optional. `pattern:` defaults to one hit at the star
 
 ## Chords and scales
 
-A chord name such as `c4'm7` (root note, `'`, chord type) is a list of notes: `seq(c4'm7)` plays them one by one, `choice(c4'm7)` picks one each step. `<...>` packs notes into one chord played together: `seq(<a3'm7>, <a2, d3'7>)`. `scale(a3, minor, octaves: 2)` is the notes of a scale, and `chords("Am7 D7 | Gmaj7")` writes a chord progression, one chord per step. `[e4, g#4]` is a list of notes, and `let` can name notes, lists and chords for use in patterns: `let jimihen_code = <[e4, g#4, d5, g5]>` then `seq(jimihen_code, ~)`.
+A chord name such as `c4'm7` (root note, `'`, chord type) is a list of notes: `seq(c4'm7)` plays them one by one, `choice(c4'm7)` picks one each step. `<...>` packs notes into one chord played together: `seq(<a3'm7>, <a2, d3'7>)`. `scale(a3, minor, octaves: 2)` is the notes of a scale, and `chords("Am7 D7 | Gmaj7")` writes a chord progression, one chord per step. `[e4, g#4]` is a list of notes, and `let` can name notes, lists and chords for use in patterns: `let jimihen_code = <[e4, g#4, d5, g5]>` then `seq(jimihen_code, ~)`. See `docs/language.md` §5.2.2.
 
-List functions reshape lists: `pick`, `deal`, `shuffle`, `walk`, `rep`, `rev`, `rotate`, `updown`, `stutter`, `interleave`, `transpose`, `oct`, `take`, `drop` (e.g. `seq(pick(scale(a3, minor), 8))`, `seq(rep(<a3'm7>, 3), rep(~, 5))`). Randomness (these and `choice`/`prob`) comes from the lane's `seed:`, so every loop plays the same order; `seed: loop_count` changes it every loop and `seed: knob(3, 0..99)` lets you audition variations. See `docs/language.md` §5.2.3. See `docs/language.md` §5.2.2.
+List functions reshape lists: `pick`, `deal`, `shuffle`, `walk`, `rep`, `rev`, `rotate`, `updown`, `stutter`, `interleave`, `transpose`, `oct`, `take`, `drop` (e.g. `seq(pick(scale(a3, minor), 8))`, `seq(rep(<a3'm7>, 3), rep(~, 5))`). Randomness (these and `choice`/`prob`) comes from the lane's `seed:`, so every loop plays the same order; `seed: loop_count` changes it every loop and `seed: knob(3, 0..99)` lets you audition variations. See `docs/language.md` §5.2.3.
 
 ## Reusable lanes (`def lane`)
 
@@ -136,7 +138,7 @@ crates/stater/        the `stater` binary: CLI, cpal audio output, notify file w
 editor/               lceditor, the dedicated live-coding editor (Tauri + TypeScript)
 docs/tutorial.md      step-by-step tutorial (Japanese)
 docs/language.md      language specification
-docs/protocol.md      editor <-> engine protocol (L1, live commands and L2 — knobs, mute/solo — implemented)
+docs/protocol.md      editor <-> engine protocol (L1, live commands, L2 — knobs, mute/solo — and L3 — clock, meters — implemented)
 docs/editor.md        editor specification
 examples/             .stater examples
 ```
@@ -164,13 +166,11 @@ full:
   already-sounding notes ring out naturally while suppressing new triggers.
   This is implemented (triggered lanes stop scheduling new voices, continuous
   lanes mute immediately, existing voices play out their envelope/sample
-  tail), bounded by an 8-second safety cutoff.
+  tail), bounded by a safety cutoff (at least 8 seconds, longer while a
+  reverb tail is still ringing, up to 5 minutes).
 - **Interrupting an in-flight crossfade** with a brand new transition isn't
   implemented; a new request is queued and takes effect once the current
   crossfade finishes.
 - **`fx.reverb` / `fx.chorus`** are compact from-scratch implementations
   (a 4-comb + 2-allpass Schroeder-style reverb; a single modulated delay line
   for chorus), not tuned against a reference implementation.
-- **`let` array literals** (e.g. `let scale = [0, 2, 3, ...]`) parse but
-  aren't consumed by anything yet — the spec itself marks this as
-  forward-looking (§4.2).
