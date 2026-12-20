@@ -69,7 +69,7 @@ interface EngineAdapter {
 | ソロ | `Cmd+Shift+M` | カーソルのあるレーンをソロ／解除 |
 | ステートへ | `Cmd+1`〜`Cmd+9` | n 番目のステートへ次の小節で切り替え（`block/play`） |
 | 文字の大きさ | `Cmd+=`（`Cmd++` も可）/ `Cmd+-` / `Cmd+0` | 拡大／縮小／元に戻す（次の起動でも保つ） |
-| フルスクリーン | `Ctrl+Cmd+F` | 切り替え |
+| フルスクリーン | `Ctrl+Cmd+F`（Mac 以外は `F11`） | 切り替え |
 | 演奏モード | `Cmd+Shift+F` | フルスクリーン、文字を 6px 大きく、コンソールとステータスバーを隠し、カーソル行を強調 |
 
 - 評価した範囲をフラッシュ表示
@@ -180,7 +180,7 @@ note("c3 e3 g3").s("sawtooth")
 
 - 新規／開く／最近使ったファイル／保存／名前を付けて保存／ウィンドウを閉じる（File メニュー：New・Open…・Open Recent・Save・Save As…・Close Window）。起動時に前回のファイルを開く（見つからなければ新規の文書）
 - 自動保存（実装済み）：未保存の変更があれば 3 秒ごとに退避ファイルへ書く。場所は開いているファイルの隣の `.<名前>.autosave`（無題の文書はアプリの設定フォルダの `untitled.autosave`）。保存するか変更を破棄すると消す。ファイルを開いたとき（起動時の前回のファイルを含む）に、元のファイルより新しく中身の違う退避ファイルがあれば、復元するか尋ねる。実装：`editor/src/autosave.ts`、`src-tauri/src/lib.rs`
-- 演奏向けの表示（実装済み）：文字の拡大縮小（`Cmd+=` / `Cmd+-` / `Cmd+0`）、フルスクリーン（`Ctrl+Cmd+F`）、演奏モード（`Cmd+Shift+F`）。カーソル行はいつも薄く色を付ける。実装：`editor/src/perform.ts`
+- 演奏向けの表示（実装済み）：文字の拡大縮小（`Cmd+=` / `Cmd+-` / `Cmd+0`）、フルスクリーン（`Ctrl+Cmd+F`、Mac 以外は `F11`）、演奏モード（`Cmd+Shift+F`）。カーソル行はいつも薄く色を付ける。実装：`editor/src/perform.ts`
 - 構文ハイライト（実装済み）：Stater 用の字句解析をエディタ側に持つ（CodeMirror の StreamLanguage。字句の規則は `crates/stater-core/src/lang/lexer.rs` に合わせる）。宣言（`state` `lane` `bus` `fn`）と名前、遷移（`goto` `fadeto`）、名前空間（`osc.` など）とノード名、引数名、音名・休符、拍子（`1/16`）、時間（`2bars`）、組み込みの変数（`loop_count` など）を塗り分ける。意味の解析はしない。実装：`editor/src/lang/stater.ts`
 
 ## 7. 実装フェーズ

@@ -36,6 +36,8 @@ cargo run --release -- examples/demo.stater --no-status
 ./run.sh path/to/file.stater
 ```
 
+On Windows, use `run.cmd` (or `.\run.ps1` from PowerShell) with the same arguments.
+
 This starts lceditor, the dedicated editor, which in turn starts the engine (`stater --serve`) as a separate process.
 They talk over the WebSocket protocol (lcp) defined in [`docs/protocol.md`](./docs/protocol.md).
 
@@ -65,6 +67,8 @@ Nothing plays at first. `⌘↵` evaluates the block under the cursor (a `state`
 | `⌘.` / `⌘⇧.` | hush / panic (also cuts reverb tails) |
 | `⌘=` (or `⌘+`) / `⌘-` / `⌘0` | font size up / down / reset |
 | `⌃⌘F` / `⌘⇧F` | fullscreen / performance mode (fullscreen, larger text, console hidden, cursor line emphasized) |
+
+On Windows, read `⌘` as `Ctrl`, except fullscreen, which is `F11` (`Ctrl+F` is find).
 
 Unsaved changes are autosaved every 3 seconds to `.<name>.autosave` next to the file; if the editor quits without saving, it offers to restore them the next time the file is opened.
 

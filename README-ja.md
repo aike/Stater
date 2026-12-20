@@ -37,6 +37,8 @@ cargo run --release -- examples/demo.stater --no-status
 ./run.sh path/to/file.stater
 ```
 
+Windows では `run.cmd`（PowerShell からは `.\run.ps1`）を同じ引数で使う。
+
 専用エディタ lceditor が起動し、エディタがエンジン（`stater --serve`）を別プロセスとして起動する。
 両者は [`docs/protocol.md`](./docs/protocol.md) の WebSocket プロトコル（lcp）でつながる。
 
@@ -66,6 +68,8 @@ LCEDITOR_OPEN=/abs/path/to/file.stater npm run tauri dev   # ファイルを指�
 | `⌘.` / `⌘⇧.` | 停止（hush） / 残響も含めて即時停止（panic） |
 | `⌘=`（`⌘+` も可）/ `⌘-` / `⌘0` | 文字を大きく／小さく／元に戻す |
 | `⌃⌘F` / `⌘⇧F` | フルスクリーン／演奏モード（フルスクリーン、文字を大きく、コンソールを隠し、カーソル行を強調） |
+
+Windows では `⌘` を `Ctrl` と読み替える。ただしフルスクリーンは `F11`（`Ctrl+F` は文字列検索）。
 
 保存していない変更は、3 秒ごとにファイルの隣の `.<名前>.autosave` に自動保存される。保存せずに終了した場合は、次にそのファイルを開いたときに復元するか尋ねる。
 

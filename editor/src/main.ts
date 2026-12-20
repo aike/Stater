@@ -17,6 +17,8 @@ import * as file from "./file";
 import { setupCommandLine } from "./commandline";
 
 const ENGINE_URL = "ws://127.0.0.1:7770/lcp";
+// CodeMirror が Mod を ⌘ と Ctrl のどちらにするかと同じ判定
+const IS_MAC = /Mac/.test(navigator.platform);
 
 const DEFAULT_DOC = `// lceditor — ⌘↵ eval block at cursor · ⌘⇧↵ eval all · ⌘L command · ⌘. stop
 // knob: knob(value, min..max, exp) · steps: beat("x.x. x.xX") · meters: meter.level/scope/spectrum/keys() · ⌘M mute · ⌘⇧M solo
@@ -346,7 +348,8 @@ const view = createEditor({
     { key: "Mod-+", run: run(() => changeFontSize(1)), preventDefault: true },
     { key: "Mod--", run: run(() => changeFontSize(-1)), preventDefault: true },
     { key: "Mod-0", run: run(() => resetFontSize()), preventDefault: true },
-    { key: "Ctrl-Mod-f", run: run(() => toggleFullscreen()), preventDefault: true },
+    // フルスクリーン：Mac は ⌃⌘F、それ以外は F11（Ctrl-Mod-f は Windows では Ctrl+F になり、検索とぶつかる）
+    { key: IS_MAC ? "Ctrl-Mod-f" : "F11", run: run(() => toggleFullscreen()), preventDefault: true },
     {
       key: "Mod-Shift-f",
       run: run((v) =>
