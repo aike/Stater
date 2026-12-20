@@ -945,6 +945,20 @@ impl Parser {
     fn parse_transition_call(&mut self) -> PResult<TransitionCall> {
         let name = self.expect_ident()?;
         self.expect(Token::LParen)?;
+        if name == "fadeto" {
+            // fadeto() / fadeto(8bars)：無名のステート（無音）へフェードアウトする
+            let state = if matches!(self.peek(), Token::Ident(_)) { Some(self.expect_ident()?) } else { None };
+            let time = if state.is_none() && matches!(self.peek(), Token::Time(..)) {
+                self.parse_time_literal()?
+            } else if state.is_some() && matches!(self.peek(), Token::Comma) {
+                self.advance();
+                self.parse_time_literal()?
+            } else {
+                TimeLit::default()
+            };
+            self.expect(Token::RParen)?;
+            return Ok(TransitionCall::Fadeto { state, time });
+        }
         let state = self.expect_ident()?;
         let result = match name.as_str() {
             "goto" => {
@@ -955,15 +969,6 @@ impl Parser {
                     Timing::LoopEnd
                 };
                 TransitionCall::Goto { state, timing }
-            }
-            "fadeto" => {
-                let time = if matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                    self.parse_time_literal()?
-                } else {
-                    TimeLit::default()
-                };
-                TransitionCall::Fadeto { state, time }
             }
             other => return Err(self.err(format!("unknown transition '{}', expected goto or fadeto", other))),
         };

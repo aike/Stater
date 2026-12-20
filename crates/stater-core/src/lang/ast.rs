@@ -368,7 +368,8 @@ pub struct OnClause {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransitionCall {
     Goto { state: String, timing: Timing },
-    Fadeto { state: String, time: TimeLit },
+    /// `state` が None なら、無名のステート（無音）へ：フェードアウトして止まる
+    Fadeto { state: Option<String>, time: TimeLit },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

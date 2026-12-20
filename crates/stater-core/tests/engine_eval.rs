@@ -258,7 +258,7 @@ fn pending_transition_is_reported_until_it_fires() {
         _ => None,
     });
     let (state, at) = next.flatten().expect("NextChanged with a target");
-    assert_eq!(state, "b");
+    assert_eq!(state.as_deref(), Some("b"));
     assert!((at - 4.0).abs() < 0.01, "next bar starts at beat 4, got {at}");
     let _ = peak(&mut e, 2.0); // 次の小節を過ぎる
     let evs = e.drain_events();
@@ -612,4 +612,88 @@ fn elapsed_compares_with_time_literals() {
         let t = switched.unwrap_or_else(|| panic!("{cond}: never switched"));
         assert!((t - at).abs() < 0.01, "{cond}: switched at {t}s, expected {at}s");
     }
+}
+
+/// fx.volume(gain) は後段で音量だけを変える（0.0〜1.0 に収める）
+#[test]
+fn fx_volume_scales_level() {
+    let src = |vol: &str| format!("tempo: 120\nstate a {{\n loop_bars: 1\n lane p {{\n  osc.sine(freq: 220) |> gain(0.8) |> fx.volume({vol}) |> out\n }}\n}}\n");
+    let level = |vol: &str| {
+        let mut e = Engine::new_idle(PathBuf::from("."), SR);
+        let mut s = Session::new();
+        eval_all(&mut e, &mut s, &src(vol), 1);
+        peak(&mut e, 0.2)
+    };
+    assert!((level("gain: 0.5") - 0.4).abs() < 0.02, "{}", level("gain: 0.5"));
+    assert!((level("0.25") - 0.2).abs() < 0.02, "positional");
+    assert!((level("") - 0.8).abs() < 0.02, "default 1.0");
+    assert!((level("gain: 2") - 0.8).abs() < 0.02, "clamped to 1.0");
+    assert!(level("gain: -1") < 1e-6, "clamped to 0.0");
+    assert!((level("gain: knob(0.5)") - 0.4).abs() < 0.02, "knob");
+}
+
+#[test]
+fn fx_volume_rejects_other_parameters() {
+    for args in ["amount: 0.5", "0.5, 0.2", "gain: 0.5, mix: 1"] {
+        let src = format!("state a {{\n lane p {{\n  osc.sine(freq: 220) |> fx.volume({args}) |> out\n }}\n}}\n");
+        let mut e = Engine::new_idle(PathBuf::from("."), SR);
+        let err = e.apply_eval(&parse_source(&src).unwrap(), 1, &[], &[]).unwrap_err();
+        assert!(err.contains("fx.volume"), "{args}: {err}");
+    }
+}
+
+/// fadeto() / fadeto(8bars) は無名のステート（無音）へのフェード
+#[test]
+fn fadeto_without_state_parses() {
+    use stater_core::lang::ast::TransitionCall;
+    use stater_core::lang::lexer::TimeUnit;
+    let fade = |src: &str| match parse_command(src).unwrap() {
+        TransitionCall::Fadeto { state, time } => (state, time.value, time.unit),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(fade("fadeto()"), (None, 4.0, TimeUnit::Bars));
+    assert_eq!(fade("fadeto(8bars)"), (None, 8.0, TimeUnit::Bars));
+    assert_eq!(fade("fadeto(2s)"), (None, 2.0, TimeUnit::Seconds));
+    assert_eq!(fade("fadeto(a)"), (Some("a".to_string()), 4.0, TimeUnit::Bars));
+    assert_eq!(fade("fadeto(a, 2bars)"), (Some("a".to_string()), 2.0, TimeUnit::Bars));
+    assert!(parse_command("fadeto(, 2bars)").is_err());
+    // on 節にも書ける
+    assert!(parse_source("state a {\n on loop_count >= 2 => fadeto()\n}\n").is_ok());
+}
+
+const FADE_SRC: &str = "tempo: 120\nstate a {\n loop_bars: 1\n lane p {\n  osc.sine(freq: 220) |> gain(0.5) |> out\n }\n on loop_count >= 1 => fadeto(2bars)\n}\n";
+
+/// on 節の fadeto() で、次の小節の頭からフェードアウトして止まる
+#[test]
+fn fadeto_silence_fades_out_and_stops() {
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, FADE_SRC, 1);
+    // 1 小節 = 2 秒。2 秒（ループ 1 の頭）からフェードアウト、2 小節（4 秒）かけて 6 秒で止まる
+    assert!((peak(&mut e, 2.0) - 0.5).abs() < 0.02);
+    assert!(e.active_state_name().is_none(), "the state is left at the start of the fade");
+    let early = peak(&mut e, 0.5);
+    let _ = peak(&mut e, 2.5);
+    let late = peak(&mut e, 0.5);
+    assert!(early > 0.4 && late < 0.2 && late > 0.0, "early {early}, late {late}");
+    let _ = peak(&mut e, 0.6);
+    assert!(peak(&mut e, 0.5) < 1e-6, "silent after the fade");
+    assert!(e.position_now().is_none());
+}
+
+/// 無名のステート（停止中）から fadeto(a) で、すぐにフェードインで始まる
+#[test]
+fn fadeto_state_fades_in_from_silence() {
+    let src = FADE_SRC.replace(" on loop_count >= 1 => fadeto(2bars)\n", "");
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    e.apply_reload(&parse_source(&src).unwrap()).unwrap();
+    assert!(e.active_state_name().is_none());
+    assert_eq!(e.exec_command(parse_command("fadeto()").unwrap()).unwrap(), "already silent");
+    e.exec_command(parse_command("fadeto(a, 1bar)").unwrap()).unwrap();
+    assert_eq!(e.active_state_name(), Some("a"));
+    let start = peak(&mut e, 0.2);
+    let _ = peak(&mut e, 1.8);
+    let full = peak(&mut e, 0.5);
+    assert!(start < 0.2, "fades in: {start}");
+    assert!((full - 0.5).abs() < 0.02, "full level after the fade: {full}");
 }

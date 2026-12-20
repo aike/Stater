@@ -30,7 +30,8 @@ export interface SessionInfo {
   /** ソロ中の子ブロック */
   solo: string | null;
   /** 予約中の遷移 */
-  next: { blockId: string; atBeat: number } | null;
+  /** 予約中の遷移。blockId が null なら無名のステート（無音）へのフェードアウト */
+  next: { blockId: string | null; atBeat: number } | null;
   /** 見出し（エンジンが hello で知らせる。Stater なら state / lane） */
   labels: { player: string; child: string };
   /** 再生位置（protocol.md §10.1 の transport。拡張の loopCount など） */

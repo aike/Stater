@@ -234,7 +234,8 @@ pub enum EngineEvent {
     /// ステートが切り替わったので、レーンのソロとミュートを解除した（バスのミュートは残す）
     LaneMixCleared,
     /// 予約中の遷移が変わった（None は予約なし）。`at_beat` は切り替わる見込みの通算拍
-    NextChanged { next: Option<(String, f64)> },
+    /// 予約中の遷移の行き先（None は無名のステート＝無音）と、見込みの通算拍
+    NextChanged { next: Option<(Option<String>, f64)> },
     /// 再生位置（ステート、ループ回数、小節）が変わった。None は停止
     Position(Option<Position>),
     /// メーター。ID はレーン `ステート.レーン`、バス `bus:名前`、全体 `master`、本文中のメーターはその ID。
@@ -388,11 +389,19 @@ pub fn bus_mute_id(name: &str) -> String {
     format!("bus:{}", name)
 }
 
+/// 無名のステート（無音）から `fadeto(x)` で入ったときのフェードイン
+struct FadeIn {
+    elapsed: u64,
+    total: u64,
+}
+
 struct Crossfade {
     old: StateInstance,
     elapsed: u64,
     total: u64,
     hard: bool,
+    /// 入ってくるステートと対になっているか（無名のステートへのフェードアウトなら false）
+    incoming: bool,
 }
 
 pub struct Engine {
@@ -413,9 +422,10 @@ pub struct Engine {
 
     active: Option<StateInstance>,
     crossfade: Option<Crossfade>,
+    fade_in: Option<FadeIn>,
     pending_transition: Option<TransitionCall>,
     /// 最後に知らせた予約中の遷移（変わったときだけ NextChanged を出す）
-    reported_next: Option<(String, i64)>,
+    reported_next: Option<(Option<String>, i64)>,
     /// 最後に知らせた再生位置
     reported_position: Option<(String, u64, u32, u32, f64)>,
     master_meter: MeterAcc,
@@ -1012,6 +1022,7 @@ impl Engine {
             sample_cache: HashMap::new(),
             active: None,
             crossfade: None,
+            fade_in: None,
             pending_transition: None,
             reported_next: None,
             reported_position: None,
@@ -1049,6 +1060,7 @@ impl Engine {
             sample_cache: HashMap::new(),
             active: None,
             crossfade: None,
+            fade_in: None,
             pending_transition: None,
             reported_next: None,
             reported_position: None,
@@ -1472,7 +1484,30 @@ impl Engine {
                     Timing::LoopEnd => "at loop end",
                 },
             ),
-            TransitionCall::Fadeto { state, .. } => (state.clone(), "from next bar"),
+            TransitionCall::Fadeto { state: None, .. } => {
+                // 無名のステート（無音）へフェードアウトする
+                if self.active.is_none() {
+                    return Ok("already silent".to_string());
+                }
+                self.pending_transition = Some(call);
+                self.report_next();
+                return Ok("fadeto silence (from next bar)".to_string());
+            }
+            TransitionCall::Fadeto { state: Some(state), time } => {
+                if !self.state_defs.contains_key(state) {
+                    return Err(format!("unknown state '{}'", state));
+                }
+                // 無名のステート（何も鳴っていない）からは、すぐにフェードインで始める
+                if self.active.is_none() {
+                    let tempo = self.state_defs[state].tempo.unwrap_or(self.tempo_default);
+                    let total = (graph::time_to_seconds(*time, tempo) * self.sample_rate).max(1.0) as u64;
+                    let name = state.clone();
+                    self.start_now(&name)?;
+                    self.fade_in = Some(FadeIn { elapsed: 0, total });
+                    return Ok(format!("fading in '{}'", name));
+                }
+                (state.clone(), "from next bar")
+            }
         };
         if !self.state_defs.contains_key(&target) {
             return Err(format!("unknown state '{}'", target));
@@ -1490,6 +1525,18 @@ impl Engine {
         self.pending_transition = Some(call);
         self.report_next();
         Ok(format!("{} {} ({})", verb, target, when))
+    }
+
+    /// 停止中に、ステートをすぐに始める
+    fn start_now(&mut self, name: &str) -> Result<(), String> {
+        let decl = self.state_defs.get(name).cloned().ok_or_else(|| format!("unknown state '{}'", name))?;
+        let inst = self.instantiate_state(&decl)?;
+        self.hush_fade = None;
+        self.fade_in = None;
+        self.active = Some(inst);
+        self.refresh_lane_targets();
+        self.events.push(EngineEvent::ActiveChanged { state: Some(name.to_string()), at_beat: self.beat_clock });
+        Ok(())
     }
 
     /// エンジン時刻（秒）
@@ -1531,23 +1578,23 @@ impl Engine {
     }
 
     /// 予約中の遷移と、切り替わる見込みの通算拍
-    pub fn next_transition(&self) -> Option<(String, f64)> {
+    pub fn next_transition(&self) -> Option<(Option<String>, f64)> {
         let call = self.pending_transition.as_ref()?;
         let active = self.active.as_ref()?;
         let samples_per_beat = self.sample_rate * 60.0 / active.tempo;
         let t = &active.transport;
         let (state, wait) = match call {
             TransitionCall::Goto { state, timing } => (
-                state,
+                Some(state.clone()),
                 match timing {
                     Timing::Immediate => 0.0,
                     Timing::Bar => t.samples_to_next_bar(),
                     Timing::LoopEnd => t.samples_to_next_loop(),
                 },
             ),
-            TransitionCall::Fadeto { state, .. } => (state, t.samples_to_next_bar()),
+            TransitionCall::Fadeto { state, .. } => (state.clone(), t.samples_to_next_bar()),
         };
-        Some((state.clone(), self.beat_clock + wait / samples_per_beat))
+        Some((state, self.beat_clock + wait / samples_per_beat))
     }
 
     fn report_next(&mut self) {
@@ -1598,6 +1645,7 @@ impl Engine {
         let was_playing = self.active.is_some();
         self.active = None;
         self.crossfade = None;
+        self.fade_in = None;
         self.pending_transition = None;
         self.hush_fade = None;
         self.report_next();
@@ -1651,7 +1699,20 @@ impl Engine {
     fn start_transition(&mut self, action: TransitionCall) {
         let target_name = match &action {
             TransitionCall::Goto { state, .. } => state.clone(),
-            TransitionCall::Fadeto { state, .. } => state.clone(),
+            TransitionCall::Fadeto { state: Some(state), .. } => state.clone(),
+            TransitionCall::Fadeto { state: None, time } => {
+                // 無名のステート（無音）へ：今のステートをフェードアウトして、止まった状態になる
+                if let Some(mut old) = self.active.take() {
+                    let total = (graph::time_to_seconds(*time, old.tempo) * self.sample_rate).max(1.0) as u64;
+                    old.mix_frozen = true;
+                    self.crossfade = Some(Crossfade { old, elapsed: 0, total, hard: false, incoming: false });
+                }
+                self.fade_in = None;
+                self.pending_transition = None;
+                self.report_next();
+                self.events.push(EngineEvent::ActiveChanged { state: None, at_beat: self.beat_clock });
+                return;
+            }
         };
         let Some(decl) = self.state_defs.get(&target_name).cloned() else {
             eprintln!("stater: unknown state '{}' in transition", target_name);
@@ -1664,6 +1725,8 @@ impl Engine {
                 return;
             }
         };
+        // フェードインの途中で切り替わったら、残りのフェードインはやめる（出ていく側の音量が跳ねないよう、遷移はフェードインが終わるまで待つ）
+        self.fade_in = None;
         match action {
             TransitionCall::Goto { .. } => {
                 if let Some(mut old) = self.active.take() {
@@ -1671,14 +1734,14 @@ impl Engine {
                     // 長いリバーブは、残響が消えるまで待つ（上限 5 分。最後の 2 秒でフェードアウト）
                     let tail = old.tail_seconds().clamp(8.0, 300.0);
                     let safety_total = (tail * self.sample_rate) as u64;
-                    self.crossfade = Some(Crossfade { old, elapsed: 0, total: safety_total, hard: true });
+                    self.crossfade = Some(Crossfade { old, elapsed: 0, total: safety_total, hard: true, incoming: true });
                 }
                 self.active = Some(new_inst);
             }
             TransitionCall::Fadeto { time, .. } => {
                 if let Some(old) = self.active.take() {
                     let total = (graph::time_to_seconds(time, old.tempo) * self.sample_rate).max(1.0) as u64;
-                    self.crossfade = Some(Crossfade { old, elapsed: 0, total, hard: false });
+                    self.crossfade = Some(Crossfade { old, elapsed: 0, total, hard: false, incoming: true });
                 }
                 self.active = Some(new_inst);
             }
@@ -1758,7 +1821,7 @@ impl Engine {
                 next_changed = self.pending_transition.is_some();
             }
 
-            if self.crossfade.is_none() {
+            if self.crossfade.is_none() && self.fade_in.is_none() {
                 if let Some(pt) = self.pending_transition.clone() {
                     let fire = match &pt {
                         TransitionCall::Goto { timing, .. } => match timing {
@@ -1786,6 +1849,7 @@ impl Engine {
         }
 
         if let Some(active) = &mut self.active {
+            let sends_from = sends.len();
             let (l, r) = process_instance(
                 active,
                 &ctx,
@@ -1797,25 +1861,36 @@ impl Engine {
                 &SampleLocator::new(self.base_dir.clone(), self.sample_dirs.clone()),
                 self.sample_rate,
             );
+            // 入ってくる側の音量（fadeto のクロスフェードと、無名のステートからのフェードイン）。センドにもかける
+            let mut g_in = 1.0f32;
             if let Some(cf) = &self.crossfade {
-                if cf.hard {
-                    master.0 += l;
-                    master.1 += r;
-                } else {
+                if !cf.hard && cf.incoming {
                     let progress = (cf.elapsed as f64 / cf.total.max(1) as f64).min(1.0);
-                    let g_in = (progress * std::f64::consts::FRAC_PI_2).sin() as f32;
-                    master.0 += l * g_in;
-                    master.1 += r * g_in;
+                    g_in = (progress * std::f64::consts::FRAC_PI_2).sin() as f32;
                 }
-            } else {
-                master.0 += l;
-                master.1 += r;
+            }
+            if let Some(f) = &mut self.fade_in {
+                let progress = (f.elapsed as f64 / f.total.max(1) as f64).min(1.0);
+                g_in *= (progress * std::f64::consts::FRAC_PI_2).sin() as f32;
+                f.elapsed += 1;
+                if f.elapsed >= f.total {
+                    self.fade_in = None;
+                }
+            }
+            master.0 += l * g_in;
+            master.1 += r * g_in;
+            if g_in != 1.0 {
+                for s in &mut sends[sends_from..] {
+                    s.1 .0 *= g_in;
+                    s.1 .1 *= g_in;
+                }
             }
         }
 
         let mut clear_crossfade = false;
         if let Some(cf) = &mut self.crossfade {
             cf.old.transport.tick();
+            let sends_from = sends.len();
             let (l, r) = process_instance(
                 &mut cf.old,
                 &ctx,
@@ -1841,6 +1916,10 @@ impl Engine {
                 let g_out = (progress * std::f64::consts::FRAC_PI_2).cos() as f32;
                 master.0 += l * g_out;
                 master.1 += r * g_out;
+                for s in &mut sends[sends_from..] {
+                    s.1 .0 *= g_out;
+                    s.1 .1 *= g_out;
+                }
                 cf.elapsed += 1;
                 if cf.elapsed >= cf.total {
                     clear_crossfade = true;

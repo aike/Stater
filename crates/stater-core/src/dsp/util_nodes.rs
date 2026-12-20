@@ -10,6 +10,17 @@ impl Node for Gain {
     }
 }
 
+/// `fx.volume(gain)`：元の音源のパラメータを触らずに、後段で音量だけを下げる。gain は 0.0〜1.0 に収める
+pub struct Volume {
+    pub gain: ParamSource,
+}
+impl Node for Volume {
+    fn process(&mut self, ctx: &NodeCtx, input: Stereo) -> Stereo {
+        let g = self.gain.current(ctx).clamp(0.0, 1.0);
+        (input.0 * g, input.1 * g)
+    }
+}
+
 pub struct Pan {
     pub position: ParamSource,
 }

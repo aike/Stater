@@ -190,7 +190,8 @@ struct Server {
     muted: HashSet<String>,
     solo: Option<String>,
     /// 予約中の遷移（ステート名と、切り替わる見込みの通算拍）
-    next: Option<(String, f64)>,
+    /// 予約中の遷移（行き先が None なら無名のステート＝無音）
+    next: Option<(Option<String>, f64)>,
     /// エンジン時刻の基準（最後に届いたイベントのエンジン時刻と、受け取った時刻）。ping の応答に使う
     clock_ref: Option<(f64, Instant)>,
     /// 最後の再生位置（接続したエディタに最初に送る）
@@ -830,15 +831,16 @@ impl Server {
         // 拡張：ミュート中のトラック（ソロで聞こえないだけのものは含まない）
         let mut muted: Vec<&String> = self.muted.iter().collect();
         muted.sort();
-        // 拡張：予約中の遷移。ステート名をブロック ID に直す
+        // 拡張：予約中の遷移。ステート名をブロック ID に直す。無名のステート（無音）へなら blockId は null
         let next = self.next.as_ref().map(|(name, at_beat)| {
-            let id = self
-                .analysis
-                .blocks
-                .iter()
-                .find(|b| b.kind == ItemKind::State && b.name.as_deref() == Some(name))
-                .map(|b| b.id.clone())
-                .unwrap_or_else(|| name.clone());
+            let id = name.as_ref().map(|name| {
+                self.analysis
+                    .blocks
+                    .iter()
+                    .find(|b| b.kind == ItemKind::State && b.name.as_deref() == Some(name))
+                    .map(|b| b.id.clone())
+                    .unwrap_or_else(|| name.clone())
+            });
             json!({ "blockId": id, "atBeat": at_beat })
         });
         json!({ "type": "block/state", "docVersion": self.doc_version, "blocks": blocks, "solo": self.solo, "muted": muted, "next": next })

@@ -8,7 +8,7 @@ use crate::dsp::fx::{Bitcrush, Chorus, Delay, Distortion, Reverb};
 use crate::dsp::lfo::{Lfo, LfoKind};
 use crate::dsp::osc::{Osc, OscKind};
 use crate::dsp::sample::{SampleData, SampleMode, SamplePlayer};
-use crate::dsp::util_nodes::{BeatCell, ControlCell, Gain, KnobNode, Pan};
+use crate::dsp::util_nodes::{BeatCell, ControlCell, Gain, KnobNode, Pan, Volume};
 use crate::dsp::{Chain, ChainStep, MathNode, MathOp, Node, ParamSource};
 use crate::lang::lexer::TimeUnit;
 
@@ -422,6 +422,18 @@ fn build_builtin_node(n: &NodeExpr, env: &Env, ctx: &mut BuildCtx) -> Result<Box
                 let bits = param_or(&n.args, env, ctx, "bits", 0, 8.0)?;
                 let downsample = param_or(&n.args, env, ctx, "downsample", 1, 1.0)?;
                 Ok(Box::new(Bitcrush::new(bits, downsample)))
+            }
+            "volume" => {
+                // 引数は gain（0.0〜1.0）だけ。打ち間違いで黙って 1.0 にならないよう、ほかの引数はエラーにする
+                let positional = n.args.iter().filter(|a| matches!(a, Arg::Positional(_))).count();
+                if positional > 1 {
+                    return Err(format!("fx.volume takes only 'gain' (line {})", n.line));
+                }
+                if let Some(Arg::Named(name, _)) = n.args.iter().find(|a| matches!(a, Arg::Named(k, _) if k != "gain")) {
+                    return Err(format!("fx.volume: unknown parameter '{}' (only 'gain') (line {})", name, n.line));
+                }
+                let gain = param_or(&n.args, env, ctx, "gain", 0, 1.0)?;
+                Ok(Box::new(Volume { gain }))
             }
             other => Err(format!("unknown fx.{} (line {})", other, n.line)),
         },

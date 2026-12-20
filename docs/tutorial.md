@@ -267,7 +267,7 @@ state main {
 | 発振器 | `osc.sine` `osc.saw` `osc.square` `osc.triangle` `osc.noise()` |
 | フィルター | `filter.lowpass` `filter.highpass` `filter.bandpass` `filter.notch` |
 | エンベロープ | `eg.perc(decay: 秒)`（叩く音） `eg.adsr(a, d, s, r)` `eg.ar(a, r)` |
-| エフェクト | `fx.reverb` `fx.delay` `fx.distortion` `fx.chorus` `fx.bitcrush` |
+| エフェクト | `fx.reverb` `fx.delay` `fx.distortion` `fx.chorus` `fx.bitcrush` `fx.volume(gain: 0〜1)`（音量だけを下げる） |
 | その他 | `gain(量)` `pan(-1〜1)` `out` |
 
 キックとハイハットを作ってみます。
@@ -640,6 +640,9 @@ state beat {
 | `goto(beat, immediate)` | すぐに切り替える |
 | `fadeto(beat)` | 次の小節の頭から 4 小節かけて、なめらかに入れ替える |
 | `fadeto(beat, 8bars)` | 8 小節かけて入れ替える（`2s` のように秒でも書ける） |
+| `fadeto()` | 次の小節の頭から 4 小節かけてフェードアウトし、止まる（`fadeto(8bars)` で 8 小節） |
+
+`fadeto()` のように行き先を書かないと、名前のない「無音のステート」へ移ります。曲の終わりに `on loop_count >= 4 => fadeto(8bars)` と書けば、フェードアウトして終わります。止まっているときに `fadeto(intro)` を実行すると、`intro` がすぐにフェードインで始まります。
 
 **手で切り替える**：
 
