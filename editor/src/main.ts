@@ -49,7 +49,11 @@ const $ = (id: string) => document.getElementById(id)!;
 if (!IS_MAC) {
   for (const el of document.querySelectorAll("#status-hint, .cmd-keys-idle kbd")) el.textContent = keyLabel(el.textContent ?? "");
 }
-if (IS_WINDOWS) $("status-hint").textContent += ` · ${keyLabel("⌃⌘F")} fullscreen`;
+if (IS_WINDOWS) {
+  $("status-hint").textContent += ` · ${keyLabel("⌃⌘F")} fullscreen`;
+  // スクロールバーを暗い色にする（styles.css。Mac には効かせない）
+  document.documentElement.classList.add("platform-windows");
+}
 const consoleEl = $("console");
 const engineStatus = $("status-engine");
 const fileStatus = $("status-file");

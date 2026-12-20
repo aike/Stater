@@ -33,6 +33,12 @@ body {
   min-height: 0;
 }
 
+/* Windows：スクロールバーを暗い配色に合わせる（main.ts が Windows のときだけクラスを付ける） */
+html.platform-windows {
+  color-scheme: dark;
+  scrollbar-color: #4b5263 transparent;
+}
+
 #editor .cm-editor {
   height: 100%;
   font-size: var(--font-size);

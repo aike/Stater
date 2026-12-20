@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod dark_menu;
 mod engine;
 
 use std::fs;
@@ -126,6 +128,12 @@ fn set_last_file(app: AppHandle, path: Option<String>) -> Result<(), String> {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|_app| {
+            // tao がアプリを AllowDark にした後（イベントループを作った後）で上書きする
+            #[cfg(windows)]
+            dark_menu::force_dark_menus();
+            Ok(())
+        })
         .manage(EngineProcess::spawn())
         .invoke_handler(tauri::generate_handler![
             read_text_file,
