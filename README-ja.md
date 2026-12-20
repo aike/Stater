@@ -98,6 +98,8 @@ stater samples list dirt      # フォルダとファイル数
 
 `synth.va(...)` はバーチャルアナログのポリシンセの 1 ボイス。オシレーター 2 つ（PolyBLEP。ユニゾン、サブ、ノイズ、シンク、FM、リング）、ZDF のラダー / SVF フィルター、アンプとフィルターのエンベロープ、LFO、それに最初から載っているディレイとリバーブ（非常に長い残響、フリーズ、シマー）。プリセットは音色とエフェクトの組で、`warm_pad` `brass` `pluck` `lead` `bass` `strings` `bell` `sweep` `shimmer_pad` がある。書いた引数がプリセットより優先される。トリガーモードのレーンには `rate:` と `voice` の間に `poly:` `gate:` `mono:` `glide:` を書ける。
 
+`synth.fm(...)` は 4 オペレーターの FM（位相変調）シンセ。アルゴリズム 8 種類、op4 のセルフフィードバック、sine / saw / square のオペレーター、オペレーターごとのエンベロープと強さ、ユニゾン、後段のフィルター、`synth.va` と同じディレイとリバーブ。プリセットは `e_piano` `bell` `fm_bass` `brass` `organ` `marimba` `metal` `kick` `glass_pad` `growl` と、ユニゾンで厚くした `thick_pad` `fat_bass` `wide_lead` `fm_strings`。
+
 ```stater
 state main {
     lane bass {
@@ -110,7 +112,7 @@ state main {
 }
 ```
 
-`docs/language.md` §5.1.3・§8.8 と `examples/synth.stater` を参照。
+`docs/language.md` §5.1.3・§8.8・§8.9、`examples/synth.stater`、`examples/fm.stater`（FM の全プリセットめぐり）を参照。
 
 ## 短いレーン
 

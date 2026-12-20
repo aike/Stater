@@ -6,6 +6,7 @@ pub mod lfo;
 pub mod meter;
 pub mod osc;
 pub mod sample;
+pub mod synth_fm;
 pub mod synth_fx;
 pub mod synth_presets;
 pub mod synth_va;

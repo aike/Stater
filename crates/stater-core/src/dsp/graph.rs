@@ -377,7 +377,8 @@ fn build_builtin_node(n: &NodeExpr, env: &Env, ctx: &mut BuildCtx) -> Result<Box
             Ok(Box::new(Eg::new(k)))
         }
         (Some("synth"), "va") => build_synth_va(n, env, ctx),
-        (Some("synth"), other) => Err(format!("unknown synth.{} (only synth.va for now; line {})", other, n.line)),
+        (Some("synth"), "fm") => build_synth_fm(n, env, ctx),
+        (Some("synth"), other) => Err(format!("unknown synth.{} (synth.va or synth.fm; line {})", other, n.line)),
         (Some("meter"), "keys") => Err(format!("meter.keys() goes after the pattern: 'pattern: seq(...) |> meter.keys()' (line {})", n.line)),
         (Some("meter"), kind) => {
             if crate::dsp::meter::TapKind::from_name(kind).is_none() {
@@ -574,14 +575,14 @@ fn bool_arg(args: &[Arg], env: &Env, tempo: f64, name: &str) -> bool {
 
 fn named_param(args: &[Arg], env: &Env, ctx: &mut BuildCtx, name: &str, default: f32) -> Result<ParamSource, String> {
     match find_named(args, name) {
-        Some(e) => build_param(e, env, ctx).map_err(|e| format!("synth.va {}: {}", name, e)),
+        Some(e) => build_param(e, env, ctx).map_err(|e| format!("synth {}: {}", name, e)),
         None => Ok(ParamSource::Const(default)),
     }
 }
 
 fn named_const(args: &[Arg], env: &Env, tempo: f64, name: &str, default: f64) -> Result<f64, String> {
     match find_named(args, name) {
-        Some(e) => resolve_duration_seconds(e, env, tempo).map_err(|_| format!("synth.va {}: must be a constant value", name)),
+        Some(e) => resolve_duration_seconds(e, env, tempo).map_err(|_| format!("synth {}: must be a constant value", name)),
         None => Ok(default),
     }
 }
@@ -704,7 +705,7 @@ fn build_synth_va(n: &NodeExpr, env: &Env, ctx: &mut BuildCtx) -> Result<Box<dyn
 pub fn lane_synth_fx(voice: &Pipeline, env: &Env, ctx: &mut BuildCtx) -> Result<Option<(FxParams, String)>, String> {
     fn find(p: &Pipeline, env: &Env, ctx: &mut BuildCtx, depth: usize) -> Result<Option<(NodeExpr, Env)>, String> {
         for n in &p.0 {
-            if n.namespace.as_deref() == Some("synth") && n.name == "va" {
+            if n.namespace.as_deref() == Some("synth") && (n.name == "va" || n.name == "fm") {
                 return Ok(Some((n.clone(), env.clone())));
             }
             if n.namespace.is_none() && depth < 8 {
@@ -719,10 +720,136 @@ pub fn lane_synth_fx(voice: &Pipeline, env: &Env, ctx: &mut BuildCtx) -> Result<
         Ok(None)
     }
     let Some((n, env)) = find(voice, env, ctx, 0)? else { return Ok(None) };
-    let args = synth_args(&n, &env)?;
+    let args = if n.name == "fm" { fm_args(&n, &env)? } else { synth_args(&n, &env)? };
     if !fx_in_use(&args, &env, ctx.tempo) {
         return Ok(None);
     }
     let fp = format!("{:?}", args.iter().filter(|a| matches!(a, Arg::Named(k, _) if k.starts_with("delay_") || k.starts_with("reverb_") || k.starts_with("shimmer") || k == "freeze" || k == "dry")).collect::<Vec<_>>());
     Ok(Some((synth_fx_params(&args, &env, ctx)?, fp)))
+}
+
+
+// ---- synth.fm（language.md §8.9） ----
+
+use crate::dsp::synth_fm::{FmConfig, FmParams, OpConfig, OpWave, SynthFm, ALGORITHM_COUNT, OPS};
+
+/// synth.fm の引数を確かめ、プリセットの値を足した引数の一覧を返す
+fn fm_args(n: &NodeExpr, env: &Env) -> Result<Vec<Arg>, String> {
+    for a in &n.args {
+        if let Arg::Named(k, _) = a {
+            if !synth_presets::is_fm_param(k) {
+                return Err(format!("synth.fm has no parameter '{}' (line {})", k, n.line));
+            }
+        }
+    }
+    let preset = match find_named(&n.args, "preset") {
+        None => None,
+        Some(_) => Some(word_arg(&n.args, env, "preset").ok_or_else(|| format!("preset: expects a name like \"e_piano\" (line {})", n.line))?),
+    };
+    synth_presets::merged_fm_args(&n.args, preset.as_deref())
+}
+
+fn build_synth_fm(n: &NodeExpr, env: &Env, ctx: &mut BuildCtx) -> Result<Box<dyn Node>, String> {
+    let user = &n.args[..];
+    let args = fm_args(n, env)?;
+    let args = &args[..];
+    let tempo = ctx.tempo;
+    let hz = match arg(args, "freq", 0) {
+        Some(e) => try_const(e, env, tempo).ok_or_else(|| format!("synth.fm freq: must be a constant pitch or Hz (line {})", n.line))?,
+        None => match env.get("note") {
+            Some(EnvVal::Pitch(p)) => p.hz(),
+            _ => 220.0,
+        },
+    };
+    let vel = match env.get("vel") {
+        Some(EnvVal::Num(v)) => *v,
+        _ => 1.0,
+    };
+    let k = |name: &str, default: f64| -> Result<f64, String> { named_const(args, env, tempo, name, default) };
+    let algo = k("algo", 1.0)?;
+    if algo.fract() != 0.0 || !(1.0..=ALGORITHM_COUNT as f64).contains(&algo) {
+        return Err(format!("synth.fm algo: must be 1 to {} (line {})", ALGORITHM_COUNT, n.line));
+    }
+    let filter = match word_arg(args, env, "filter") {
+        None => FilterMode::Off,
+        Some(f) => FilterMode::from_name(&f).ok_or_else(|| format!("synth.fm filter: unknown \"{}\" (lp24, lp12, hp, bp, notch, off)", f))?,
+    };
+    let lfo_shape = match word_arg(args, env, "lfo_shape") {
+        None => LfoShape::Sine,
+        Some(f) => LfoShape::from_name(&f).ok_or_else(|| format!("synth.fm lfo_shape: unknown \"{}\" (sine, tri, square, saw, random)", f))?,
+    };
+    let lfo_hz = match find_named(args, "lfo_rate") {
+        Some(e) => resolve_rate_hz(e, env, tempo)?,
+        None => 5.0,
+    };
+    // エンベロープの時間：書いた opN_x > a・d・s・r（全オペレーター） > プリセットの opN_x > 既定
+    let env_time = |op: usize, p: &str, default: f64| -> Result<f64, String> {
+        let key = format!("op{}_{}", op + 1, p);
+        if find_named(user, &key).is_some() {
+            return k(&key, default);
+        }
+        if find_named(args, p).is_some() {
+            return k(p, default);
+        }
+        k(&key, default)
+    };
+    let mut ops = [OpConfig { ratio: 1.0, fine: 0.0, fixed: None, wave: OpWave::Sine, env: AdsrTimes { a: 0.005, d: 0.5, s: 1.0, r: 0.3 }, vel: 0.0 }; OPS];
+    for (i, op) in ops.iter_mut().enumerate() {
+        let key = |p: &str| format!("op{}_{}", i + 1, p);
+        let wave = match word_arg(args, env, &key("wave")) {
+            None if find_named(args, &key("wave")).is_none() => OpWave::Sine,
+            Some(w) => OpWave::from_name(&w).ok_or_else(|| format!("synth.fm {}: unknown wave \"{}\" (sine, saw, square)", key("wave"), w))?,
+            None => return Err(format!("synth.fm {}: expects a wave name (sine, saw, square)", key("wave"))),
+        };
+        let fixed = match find_named(args, &key("fixed")) {
+            Some(_) => Some(k(&key("fixed"), 0.0)?.max(0.0)),
+            None => None,
+        };
+        *op = OpConfig {
+            ratio: k(&key("ratio"), 1.0)?.max(0.0),
+            fine: k(&key("fine"), 0.0)?,
+            fixed,
+            wave,
+            env: AdsrTimes { a: env_time(i, "a", 0.005)?, d: env_time(i, "d", 0.5)?, s: env_time(i, "s", 1.0)?, r: env_time(i, "r", 0.3)? },
+            vel: k(&key("vel"), 0.0)?,
+        };
+    }
+    let gate_samples = if ctx.gate_samples_hint == 0 { None } else { Some(ctx.gate_samples_hint) };
+    let cfg = FmConfig {
+        hz,
+        vel,
+        algo: algo as usize,
+        ops,
+        keyscale: k("keyscale", 0.0)?,
+        pitch_amt: k("pitch_amt", 0.0)?,
+        pitch_decay: k("pitch_decay", 0.05)?,
+        unison: k("unison", 1.0)?.round().clamp(1.0, 8.0) as usize,
+        spread: k("spread", 0.5)? as f32,
+        filter,
+        vel_sens: k("vel_sens", 0.3)?.clamp(0.0, 1.0),
+        lfo_hz,
+        lfo_shape,
+        gate_samples,
+    };
+    let op_level = [
+        named_param(args, env, ctx, "op1_level", 1.0)?,
+        named_param(args, env, ctx, "op2_level", 0.0)?,
+        named_param(args, env, ctx, "op3_level", 0.0)?,
+        named_param(args, env, ctx, "op4_level", 0.0)?,
+    ];
+    let params = FmParams {
+        op_level,
+        feedback: named_param(args, env, ctx, "feedback", 0.0)?,
+        index: named_param(args, env, ctx, "index", 1.0)?,
+        detune: named_param(args, env, ctx, "detune", 10.0)?,
+        cutoff: named_param(args, env, ctx, "cutoff", 2000.0)?,
+        res: named_param(args, env, ctx, "res", 0.1)?,
+        vib: named_param(args, env, ctx, "vib", 0.0)?,
+        lfo_amp: named_param(args, env, ctx, "lfo_amp", 0.0)?,
+        lfo_index: named_param(args, env, ctx, "lfo_index", 0.0)?,
+        level: named_param(args, env, ctx, "level", 0.6)?,
+    };
+    // トリガーレーンのボイスでは、ディレイとリバーブはレーンに 1 つ（lane_synth_fx）
+    let fx = if gate_samples.is_none() && fx_in_use(args, env, tempo) { Some(synth_fx_params(args, env, ctx)?) } else { None };
+    Ok(Box::new(SynthFm::new(cfg, params, fx, ctx.sample_rate)))
 }

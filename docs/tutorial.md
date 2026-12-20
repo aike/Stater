@@ -17,7 +17,7 @@ Stater は「ステート（場面）」を切り替えながら演奏するラ�
 9. [ノブで音を動かす `knob`](#9-ノブで音を動かす-knob)
 10. [ボタンでリズムを打つ `beat`](#10-ボタンでリズムを打つ-beat)
 11. [サンプルを鳴らす `sample`](#11-サンプルを鳴らす-sample)
-12. [シンセ `synth.va`](#12-シンセ-synthva)
+12. [シンセ `synth.va` と `synth.fm`](#12-シンセ-synthva-と-synthfm)
 13. [和音とスケール](#13-和音とスケール)
 14. [名前を付ける `let` と `fn`](#14-名前を付ける-let-と-fn)
 15. [残響を共有する `bus` と `send`](#15-残響を共有する-bus-と-send)
@@ -406,7 +406,7 @@ state main {
 
 ---
 
-## 12. シンセ `synth.va`
+## 12. シンセ `synth.va` と `synth.fm`
 
 `synth.va` は、それだけで本格的な音色になるシンセです。**プリセット**を選ぶだけで、ディレイやリバーブまで付いた音になります。
 
@@ -451,6 +451,27 @@ state main {
 | `poly: 8` | 同時に鳴らせる音の数（既定 16） |
 
 `synth.va` の引数は、プリセットの値を上書きできます：`synth.va(preset: warm_pad, cutoff: knob(700, 200..4000, exp))`。
+
+**FM シンセ `synth.fm`**：もう 1 つのシンセです。4 つのオペレーター（発振器）が互いに周波数を揺らし合って、エレピやベルのような倍音の多い音を作ります。使い方は `synth.va` と同じです。
+
+```stater
+state main {
+    lane keys {
+        pattern: seq(<a3, c4, e4>, ~, <g3, b3, d4>, ~)
+        rate: 1/4
+        voice { synth.fm(preset: e_piano) |> out }
+    }
+    lane bass {
+        pattern: seq(a1, ~, a1, ~, g1, ~, g1, a1)
+        rate: 1/8
+        voice { synth.fm(preset: fat_bass) |> out }
+    }
+}
+```
+
+プリセット：`e_piano` `bell` `fm_bass` `brass` `organ` `marimba` `metal` `kick` `glass_pad` `growl`、ユニゾンで厚くした `thick_pad` `fat_bass` `wide_lead` `fm_strings`
+
+`op2_level`（2 つ目のオペレーターがどれだけ揺らすか）を変えると、音の明るさが変わります：`synth.fm(preset: e_piano, op2_level: knob(0.3))`。アルゴリズム（つなぎ方）などの詳しい引数は [`language.md`](./language.md) §8.9 にあります。
 
 ---
 
@@ -817,8 +838,9 @@ state main {
   - `knobs.stater`：ノブとボタン
   - `showcase.stater`：ノブ・ボタン・メーター・バス・遷移のまとめ
   - `synth.stater`：`synth.va` の機能
+  - `fm.stater`：`synth.fm` の全プリセットめぐりと、ノブで FM を作る実験室
   - `dirt.stater`：Dirt-Samples を使った例
-- [`language.md`](./language.md)：言語仕様の全体（部品の引数の一覧、`synth.va` のすべての引数など）
+- [`language.md`](./language.md)：言語仕様の全体（部品の引数の一覧、`synth.va`・`synth.fm` のすべての引数など）
 - [`editor.md`](./editor.md)：エディタの機能
 
 楽しい演奏を！

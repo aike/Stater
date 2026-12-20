@@ -97,6 +97,8 @@ Stater searches, in order: the document's `samples: "./kit", ...` folders, `$STA
 
 `synth.va(...)` is a polyphonic virtual-analog synth voice: two PolyBLEP oscillators (unison, sub, noise, sync, FM, ring), a ZDF ladder / SVF filter, amp and filter envelopes, an LFO, and a built-in delay and reverb (very long decays, freeze, and shimmer). Presets bundle the sound and its effects: `warm_pad`, `brass`, `pluck`, `lead`, `bass`, `strings`, `bell`, `sweep`, `shimmer_pad`; any argument overrides the preset. Triggered lanes take `poly:`, `gate:`, `mono:` and `glide:` between `rate:` and `voice`.
 
+`synth.fm(...)` is a 4-operator FM (phase modulation) synth with 8 algorithms, op4 self-feedback, sine/saw/square operators, per-operator envelopes and velocity, unison, an optional filter, and the same delay and reverb. Presets: `e_piano`, `bell`, `fm_bass`, `brass`, `organ`, `marimba`, `metal`, `kick`, `glass_pad`, `growl`, plus thick unison sounds `thick_pad`, `fat_bass`, `wide_lead`, `fm_strings`.
+
 ```stater
 state main {
     lane bass {
@@ -109,7 +111,7 @@ state main {
 }
 ```
 
-See `docs/language.md` §5.1.3 and §8.8, and `examples/synth.stater`.
+See `docs/language.md` §5.1.3, §8.8 and §8.9, `examples/synth.stater`, and `examples/fm.stater` (a tour of every FM preset).
 
 ## Short lanes
 

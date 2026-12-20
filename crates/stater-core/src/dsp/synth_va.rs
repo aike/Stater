@@ -128,7 +128,7 @@ pub struct AdsrTimes {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Stage {
+pub(crate) enum Stage {
     Attack,
     Decay,
     Release,
@@ -136,9 +136,9 @@ enum Stage {
 }
 
 /// アタックは直線、ディケイとリリースは指数カーブ。リリースは鍵盤を離した時点の値から下がる
-struct Adsr {
+pub(crate) struct Adsr {
     t: AdsrTimes,
-    stage: Stage,
+    pub(crate) stage: Stage,
     level: f64,
     a_inc: f64,
     d_coef: f64,
@@ -146,7 +146,7 @@ struct Adsr {
 }
 
 impl Adsr {
-    fn new(t: AdsrTimes, sr: f64) -> Self {
+    pub(crate) fn new(t: AdsrTimes, sr: f64) -> Self {
         let coef = |secs: f64| (-1.0 / (secs.max(0.001) * sr / 5.0)).exp();
         Adsr {
             t,
@@ -157,12 +157,12 @@ impl Adsr {
             r_coef: coef(t.r),
         }
     }
-    fn release(&mut self) {
+    pub(crate) fn release(&mut self) {
         if self.stage != Stage::Done {
             self.stage = Stage::Release;
         }
     }
-    fn next(&mut self) -> f64 {
+    pub(crate) fn next(&mut self) -> f64 {
         match self.stage {
             Stage::Attack => {
                 self.level += self.a_inc;
@@ -188,7 +188,7 @@ impl Adsr {
     }
 }
 
-fn poly_blep(t: f64, dt: f64) -> f64 {
+pub(crate) fn poly_blep(t: f64, dt: f64) -> f64 {
     if t < dt {
         let t = t / dt;
         t + t - t * t - 1.0
@@ -224,12 +224,12 @@ fn wave_value(w: Wave, phase: f64, dt: f64, pw: f64) -> f64 {
 
 /// ゼロ遅延帰還（TPT）の 4 段ラダー
 #[derive(Default, Clone, Copy)]
-struct Ladder {
+pub(crate) struct Ladder {
     s: [f64; 4],
 }
 
 impl Ladder {
-    fn process(&mut self, x: f64, g: f64, k: f64, drive: f64) -> f64 {
+    pub(crate) fn process(&mut self, x: f64, g: f64, k: f64, drive: f64) -> f64 {
         let big_g = g / (1.0 + g);
         let b = 1.0 / (1.0 + g);
         let sigma = big_g * big_g * big_g * self.s[0] * b + big_g * big_g * self.s[1] * b + big_g * self.s[2] * b + self.s[3] * b;
@@ -251,13 +251,13 @@ impl Ladder {
 
 /// 状態変数フィルター（Cytomic の SVF）
 #[derive(Default, Clone, Copy)]
-struct Svf {
+pub(crate) struct Svf {
     ic1: f64,
     ic2: f64,
 }
 
 impl Svf {
-    fn process(&mut self, x: f64, g: f64, k: f64, mode: FilterMode) -> f64 {
+    pub(crate) fn process(&mut self, x: f64, g: f64, k: f64, mode: FilterMode) -> f64 {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;

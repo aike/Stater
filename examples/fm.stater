@@ -1,0 +1,227 @@
+// fm — FM シンセ synth.fm の音色めぐり（language.md §8.9）
+//
+// 使い方
+//   ⌘⇧↵      全体を評価して再生。keys → bells → low → horns → growl → thick と進み、最後はフェードアウトして止まる
+//   ⌘1〜⌘7   各ステートへ次の小節で切り替え（⌘7 の lab は自動では来ない。ノブで音を作る実験室）
+//   ⌘M / ⌘⇧M カーソルのレーンをミュート / ソロ。1 つの音色だけ聴きたいときに
+//   ⌘L       ライブコマンド。fadeto() でフェードアウト、止まっているときに fadeto(keys) でフェードイン
+//   ⌘.       停止
+//
+// synth.fm(preset: 名前, 引数: 値, ...)
+//   プリセット：e_piano bell fm_bass brass organ marimba metal kick glass_pad growl
+//               ユニゾンで厚くしたアナログ系：thick_pad fat_bass wide_lead fm_strings
+//   書いた引数がプリセットより優先される。ディレイ・リバーブはレーンに 1 つ
+//
+// 4 つのオペレーター（op1〜op4）が互いの位相を揺らして倍音を作る
+//   algo: 1〜8         つなぎ方。1 は 4→3→2→1 の直列、8 は 4 つを並べた加算合成
+//   opN_ratio          音の高さに対する周波数の比（整数だと楽器らしく、整数でないとベルや金属に）
+//   opN_level          キャリアなら音量、モジュレーターなら揺らす深さ（明るさ）
+//   opN_wave           sine / saw / square
+//   opN_a/d/s/r        オペレーターのエンベロープ。モジュレーターのエンベロープが音色の時間変化になる
+//   feedback           op4 が自分を揺らす量。上げるとのこぎり波に近づく
+//   index              全モジュレーターの深さの倍率。ノブ 1 つで明るさを動かせる
+//   unison / detune    オペレーターの組を重ねて広げる。FM の細い音を厚くする
+
+tempo: 100
+entry: keys
+
+// ---- keys：エレピの和音とマリンバのアルペジオ ----
+
+state keys {
+    loop_bars: 4
+
+    lane epiano {
+        pattern: chords("Am7 Dm7 G7 Cmaj7") |> meter.keys()
+        rate: 1/1
+        gate: 0.9
+        voice { synth.fm(preset: e_piano) |> gain(0.6) |> out }
+    }
+
+    lane marimba {
+        pattern: seq(a4, c5, e5, c5, d5, f5, a5, f5, g4, b4, d5, f5, e5, g5, b5, g5)
+        rate: 1/8
+        voice { synth.fm(preset: marimba) |> gain(0.8) |> pan(0.3) |> out }
+    }
+
+    on loop_count >= 2 => fadeto(bells, 2bars)
+}
+
+// ---- bells：ベルとガラスのパッド。整数でない比の響き ----
+
+state bells {
+    loop_bars: 4
+
+    lane pad {
+        pattern: seq(<a2, e3, a3, c4>, <f2, c3, a3, e4>)
+        rate: 2/1
+        gate: 1.1
+        voice { synth.fm(preset: glass_pad) |> out }
+    }
+
+    lane bell {
+        pattern: seq(e5, ~, ~, a4, ~, ~, c5, ~, b4, ~, ~, ~, ~, ~, ~, ~)
+        rate: 1/8
+        voice { synth.fm(preset: bell) |> out }
+    }
+
+    on loop_count >= 2 => fadeto(low, 1bar)
+}
+
+// ---- low：キック、FM ベース、金属のパーカッション ----
+
+state low {
+    loop_bars: 4
+
+    lane kick {
+        pattern: euclidean(4, 16)
+        voice { synth.fm(preset: kick) |> out }
+    }
+
+    lane bass {
+        pattern: seq(a1, ~, a1, a2, ~, a1, ~, g1, f1, ~, f1, f2, ~, g1, ~, g2)
+        rate: 1/8
+        mono: true
+        glide: 0.04
+        gate: 0.8
+        voice { synth.fm(preset: fm_bass, op2_level: knob(0.55)) |> out }
+    }
+
+    lane metal {
+        pattern: euclidean(3, 8, 2)
+        rate: 1/8
+        voice { synth.fm(preset: metal, freq: 330) |> gain(0.6) |> pan(-0.4) |> out }
+    }
+
+    on loop_count >= 2 => goto(horns)
+}
+
+// ---- horns：ブラスのスタブとオルガン ----
+
+state horns {
+    loop_bars: 4
+
+    lane organ {
+        pattern: chords("C F G C")
+        rate: 1/1
+        gate: 0.95
+        voice { synth.fm(preset: organ) |> out }
+    }
+
+    lane brass {
+        pattern: seq(<c4, e4, g4>, ~, ~, <c4, e4, g4>, ~, ~, <d4, f4, a4>, ~, <b3, d4, g4>, ~, ~, ~, ~, ~, ~, ~)
+        rate: 1/8
+        gate: 1.5
+        voice { synth.fm(preset: brass) |> gain(0.85) |> out }
+    }
+
+    lane kick {
+        pattern: euclidean(4, 16)
+        voice { synth.fm(preset: kick) |> gain(0.8) |> out }
+    }
+
+    on loop_count >= 2 => goto(growl)
+}
+
+// ---- growl：LFO で変調の深さを揺らして唸らせる ----
+
+state growl {
+    loop_bars: 4
+
+    lane growl {
+        pattern: seq(e1, ~, e1, ~, e2, ~, e1, g1)
+        rate: 1/8
+        mono: true
+        gate: 0.9
+        voice { synth.fm(preset: growl, lfo_index: knob(0.6)) |> out }
+    }
+
+    lane kick {
+        pattern: euclidean(4, 16)
+        voice { synth.fm(preset: kick) |> out }
+    }
+
+    lane hat {
+        pattern: seq(~, x, ~, x)
+        rate: 1/8
+        voice { synth.fm(preset: metal, freq: 2400, a: 0.001, d: 0.05, s: 0, r: 0.05) |> gain(0.4) |> pan(0.4) |> out }
+    }
+
+    on loop_count >= 2 => fadeto(thick, 2bars)
+}
+
+// ---- thick：ユニゾンとデチューンで厚くした、アナログ的な FM ----
+
+state thick {
+    loop_bars: 4
+
+    lane pad {
+        pattern: chords("Am F C G")
+        rate: 1/1
+        gate: 1.2
+        voice { synth.fm(preset: thick_pad) |> gain(0.65) |> out }
+    }
+
+    lane strings {
+        pattern: seq(<a4, c5>, <a4, c5>, <g4, c5>, <g4, b4>)
+        rate: 1/1
+        gate: 1.0
+        voice { synth.fm(preset: fm_strings) |> gain(0.55) |> out }
+    }
+
+    lane bass {
+        pattern: seq(a1, ~, ~, a1, ~, ~, a2, ~, f1, ~, ~, f1, ~, ~, f2, ~, c2, ~, ~, c2, ~, ~, c3, ~, g1, ~, ~, g1, ~, ~, g2, ~)
+        rate: 1/8
+        voice { synth.fm(preset: fat_bass) |> gain(0.85) |> out }
+    }
+
+    lane lead {
+        pattern: seq(e5, ~, ~, ~, d5, ~, c5, ~, a4, ~, ~, ~, ~, ~, ~, ~, c5, ~, d5, ~, e5, ~, g5, ~, e5, ~, ~, ~, ~, ~, ~, ~)
+        rate: 1/8
+        mono: true
+        glide: 0.06
+        gate: 1.0
+        voice { synth.fm(preset: wide_lead) |> gain(0.75) |> out }
+    }
+
+    lane kick {
+        pattern: euclidean(4, 16)
+        voice { synth.fm(preset: kick) |> gain(0.85) |> out }
+    }
+
+    // 2 ループ鳴らしたら、無名のステートへ 8 小節かけてフェードアウトして終わる
+    on loop_count >= 2 => fadeto(8bars)
+}
+
+// ---- lab：ノブで FM を作る実験室（⌘7）。algo と波形は書き換えて ⌘↵ ----
+
+state lab {
+    loop_bars: 2
+
+    lane fm {
+        pattern: seq(a2, ~, a3, ~, c3, ~, e3, g3) |> meter.keys()
+        rate: 1/8
+        gate: 0.8
+        voice {
+            synth.fm(
+                algo: 1,
+                op1_wave: sine,
+                op2_ratio: knob(2, 0.5..8),
+                op2_level: knob(0.5),
+                op2_d: knob(0.3, 0.02..2, exp),
+                op2_s: 0.2,
+                op3_ratio: knob(3, 0.5..8),
+                op3_level: knob(0.2),
+                feedback: knob(0.1),
+                index: knob(1, 0..3),
+                unison: 3,
+                detune: knob(12, 0..40),
+                level: 0.5
+            ) |> out
+        }
+    }
+
+    lane kick {
+        pattern: euclidean(4, 16)
+        voice { synth.fm(preset: kick) |> out }
+    }
+}
