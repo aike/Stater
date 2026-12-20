@@ -1,4 +1,5 @@
 import type { EditorState } from "@codemirror/state";
+import { keyLabel } from "./keys";
 import { type BarPos, beatInBar, remainingLabel } from "./position";
 import { type BlockView, blocksField, childrenOf, isEvaluated, playersOf, sessionInfoField, topTracksOf } from "./blocks";
 
@@ -99,14 +100,14 @@ export class StateBar {
     el: HTMLElement,
     private readonly actions: StateBarActions,
   ) {
-    const evalBtn = headerButton("sb-eval", "↵", "Eval", "⌘↵", "Evaluate the block at the cursor (⌘↵)", () => actions.evaluate());
+    const evalBtn = headerButton("sb-eval", "↵", "Eval", keyLabel("⌘↵"), `Evaluate the block at the cursor (${keyLabel("⌘↵")})`, () => actions.evaluate());
     this.rows = document.createElement("div");
     this.rows.className = "sb-rows";
     // スタートとストップは eval から離して右端に置く（うっかり押さないように）
     const transport = document.createElement("div");
     transport.className = "sb-transport";
-    this.startBtn = headerButton("sb-start", "▶", "Start", "⌘⇧↵", "Evaluate everything and play (⌘⇧↵)", () => actions.start());
-    this.stopBtn = headerButton("sb-stop", "■", "Stop", "⌘.", "Stop everything (⌘.)", () => actions.stop());
+    this.startBtn = headerButton("sb-start", "▶", "Start", keyLabel("⌘⇧↵"), `Evaluate everything and play (${keyLabel("⌘⇧↵")})`, () => actions.start());
+    this.stopBtn = headerButton("sb-stop", "■", "Stop", keyLabel("⌘."), `Stop everything (${keyLabel("⌘.")})`, () => actions.stop());
     transport.append(this.startBtn, this.stopBtn);
     el.replaceChildren(evalBtn, this.rows, transport);
   }
@@ -170,10 +171,10 @@ export class StateBar {
       if (!isEvaluated(state, b.id)) chip.classList.add("sb-unevaluated");
       if (info.next?.blockId === b.id) chip.classList.add("sb-next");
       chip.textContent = b.name ?? b.id;
-      const key = i < 9 ? `⌘${i + 1}` : "";
+      const key = i < 9 ? keyLabel(`⌘${i + 1}`) : "";
       chip.title =
         `${b.id}${v.modified.has(b.id) ? " (changed since last eval)" : ""}${isEvaluated(state, b.id) ? "" : " (not evaluated)"}\n` +
-        `Click: jump to it / ⌘+click${key ? ` or ${key}` : ""}: switch to this state at the next bar`;
+        `Click: jump to it / ${keyLabel("⌘+click")}${key ? ` or ${key}` : ""}: switch to this state at the next bar`;
       chip.addEventListener("click", (e) => (e.metaKey || e.ctrlKey ? this.actions.play(b) : this.actions.jump(b)));
       top.appendChild(chip);
     });
@@ -237,7 +238,7 @@ export class StateBar {
       const m = document.createElement("button");
       m.className = "sb-toggle";
       m.textContent = "M";
-      m.title = "Mute (⌘M)";
+      m.title = `Mute (${keyLabel("⌘M")})`;
       m.classList.toggle("on", this.actions.isMuted(b.id));
       m.addEventListener("click", () => this.actions.mute(b));
       chip.append(name, meter.el, m);
@@ -245,7 +246,7 @@ export class StateBar {
         const s = document.createElement("button");
         s.className = "sb-toggle";
         s.textContent = "S";
-        s.title = "Solo (⌘⇧M)";
+        s.title = `Solo (${keyLabel("⌘⇧M")})`;
         s.classList.toggle("on", info.solo === b.id);
         s.addEventListener("click", () => this.actions.solo(b));
         chip.appendChild(s);

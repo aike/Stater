@@ -15,12 +15,11 @@ import type { LogMessage } from "./engine/types";
 import { knobExtension } from "./widgets/knob";
 import * as file from "./file";
 import { setupCommandLine } from "./commandline";
+import { IS_MAC, IS_WINDOWS, keyLabel } from "./keys";
 
 const ENGINE_URL = "ws://127.0.0.1:7770/lcp";
-// CodeMirror が Mod を ⌘ と Ctrl のどちらにするかと同じ判定
-const IS_MAC = /Mac/.test(navigator.platform);
 
-const DEFAULT_DOC = `// lceditor — ⌘↵ eval block at cursor · ⌘⇧↵ eval all · ⌘L command · ⌘. stop
+const DEFAULT_DOC = keyLabel(`// lceditor — ⌘↵ eval block at cursor · ⌘⇧↵ eval all · ⌘L command · ⌘. stop
 // knob: knob(value, min..max, exp) · steps: beat("x.x. x.xX") · meters: meter.level/scope/spectrum/keys() · ⌘M mute · ⌘⇧M solo
 tempo: 120
 
@@ -43,9 +42,14 @@ state main {
         }
     }
 }
-`;
+`);
 
 const $ = (id: string) => document.getElementById(id)!;
+// HTML のキーの説明は macOS の表記で書いてあるので、Mac 以外では書き換える
+if (!IS_MAC) {
+  for (const el of document.querySelectorAll("#status-hint, .cmd-keys-idle kbd")) el.textContent = keyLabel(el.textContent ?? "");
+}
+if (IS_WINDOWS) $("status-hint").textContent += ` · ${keyLabel("⌃⌘F")} fullscreen`;
 const consoleEl = $("console");
 const engineStatus = $("status-engine");
 const fileStatus = $("status-file");
@@ -354,7 +358,7 @@ const view = createEditor({
       key: "Mod-Shift-f",
       run: run((v) =>
         togglePerformMode((on) => {
-          log({ level: "info", text: on ? "Perform mode (⌘⇧F to exit)" : "Left perform mode" });
+          log({ level: "info", text: on ? `Perform mode (${keyLabel("⌘⇧F")} to exit)` : "Left perform mode" });
           requestAnimationFrame(() => v.requestMeasure());
         }),
       ),

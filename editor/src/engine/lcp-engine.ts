@@ -20,6 +20,7 @@ import { type InlineMeter, setInlineMeters } from "../widgets/meter";
 import { type Json, LcpClient } from "./lcp-client";
 import { DocVersions, type PositionEncoding, type Range } from "./positions";
 import type { LogMessage } from "./types";
+import { keyLabel } from "../keys";
 
 const PROTOCOL = "lcp/0.1";
 const ANALYZE_DEBOUNCE = 150;
@@ -249,7 +250,7 @@ export class LcpEngine {
     const sid = res.session?.id ?? null;
     if (this.sessionId && sid !== this.sessionId) {
       // §13.3：自動では再評価しない
-      this.opts.log({ level: "error", text: "The engine restarted. Press ⌘⇧↵ to evaluate everything again" });
+      this.opts.log({ level: "error", text: `The engine restarted. Press ${keyLabel("⌘⇧↵")} to evaluate everything again` });
       const view = this.opts.view();
       view.dispatch({ effects: [clearBlocks.of(null), clearControls.of(null)] });
       this.solo = null;
