@@ -103,7 +103,7 @@ Stater 用のライブコーディングエディタ。1 つのファイルを�
 
 ### 6.1 ファイル
 
-- File メニュー：New・Open…・Open Recent（最大 10 件）・Save・Save As…・Close Window。
+- File メニュー：New・Open…・Open Recent（最大 10 件）・Save・Save As…・Close Window。Windows ではアプリ名のメニューがなく、Quit も File に置き、About は Help メニューに置く。
 - 起動時に前回のファイルを開く（見つからなければ新規の文書）。
 - 未保存の変更があるまま、新規作成・別のファイルを開く・閉じる・終了しようとすると、保存するか尋ねる。
 - 保存は一時ファイルに書いてから置き換える（書き込みの途中で落ちても元のファイルが壊れない）。

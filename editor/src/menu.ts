@@ -1,3 +1,4 @@
+import { getName, getVersion } from "@tauri-apps/api/app";
 import { Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
 
 /**
@@ -58,11 +59,16 @@ export function recentLabel(path: string): string {
 
 // ---- メニュー ----
 
+/** Windows では、アプリ名のメニューを作らず、Quit を File に、About を Help に置く */
+const IS_WINDOWS = typeof navigator !== "undefined" && /Win/.test(navigator.platform);
+
 /** メニューを作り、アプリのメニューにする（最近使ったファイルが変わったら呼び直す） */
 export async function installMenu(actions: MenuActions, recent: string[]): Promise<void> {
   const item = (text: string, action: () => void, accelerator?: string, enabled = true) =>
     MenuItem.new({ text, action, accelerator, enabled });
   const sep = () => PredefinedMenuItem.new({ item: "Separator" });
+  // 未保存の確認を通すため、標準の Quit は使わない
+  const quit = () => item("Quit lceditor", () => actions.quit(), "CmdOrCtrl+Q");
 
   const recentItems = recent.length
     ? [...(await Promise.all(recent.map((p) => item(recentLabel(p), () => actions.openRecent(p))))), await sep()]
@@ -72,21 +78,6 @@ export async function installMenu(actions: MenuActions, recent: string[]): Promi
     items: [...recentItems, await item("Clear Menu", () => actions.clearRecent(), undefined, recent.length > 0)],
   });
 
-  const app = await Submenu.new({
-    text: "lceditor",
-    items: [
-      await PredefinedMenuItem.new({ item: { About: null } }),
-      await sep(),
-      await PredefinedMenuItem.new({ item: "Services" }),
-      await sep(),
-      await PredefinedMenuItem.new({ item: "Hide" }),
-      await PredefinedMenuItem.new({ item: "HideOthers" }),
-      await PredefinedMenuItem.new({ item: "ShowAll" }),
-      await sep(),
-      // 未保存の確認を通すため、標準の Quit は使わない
-      await item("Quit lceditor", () => actions.quit(), "CmdOrCtrl+Q"),
-    ],
-  });
   const fileMenu = await Submenu.new({
     text: "File",
     items: [
@@ -98,6 +89,7 @@ export async function installMenu(actions: MenuActions, recent: string[]): Promi
       await item("Save As…", () => actions.saveAs(), "CmdOrCtrl+Shift+S"),
       await sep(),
       await item("Close Window", () => actions.closeWindow(), "CmdOrCtrl+W"),
+      ...(IS_WINDOWS ? [await sep(), await quit()] : []),
     ],
   });
   const edit = await Submenu.new({
@@ -119,6 +111,47 @@ export async function installMenu(actions: MenuActions, recent: string[]): Promi
       await PredefinedMenuItem.new({ item: "Zoom" }),
       await sep(),
       await PredefinedMenuItem.new({ item: "BringAllToFront" }),
+    ],
+  });
+
+  if (IS_WINDOWS) {
+    // Windows の About は、名前などの情報（metadata）を渡さないと何も表示しない
+    const name = await getName().catch(() => "lceditor");
+    const version = await getVersion().catch(() => undefined);
+    const help = await Submenu.new({
+      text: "Help",
+      items: [
+        await PredefinedMenuItem.new({
+          text: `About ${name}`,
+          item: {
+            About: {
+              name,
+              version,
+              comments: "Live coding editor for Stater",
+              license: "MIT",
+              copyright: "Copyright (c) 2026 aike",
+            },
+          },
+        }),
+      ],
+    });
+    const menu = await Menu.new({ items: [fileMenu, edit, windowMenu, help] });
+    await menu.setAsAppMenu();
+    return;
+  }
+
+  const app = await Submenu.new({
+    text: "lceditor",
+    items: [
+      await PredefinedMenuItem.new({ item: { About: null } }),
+      await sep(),
+      await PredefinedMenuItem.new({ item: "Services" }),
+      await sep(),
+      await PredefinedMenuItem.new({ item: "Hide" }),
+      await PredefinedMenuItem.new({ item: "HideOthers" }),
+      await PredefinedMenuItem.new({ item: "ShowAll" }),
+      await sep(),
+      await quit(),
     ],
   });
   const menu = await Menu.new({ items: [app, fileMenu, edit, windowMenu] });
