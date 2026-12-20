@@ -110,7 +110,7 @@ npx tsc --noEmit               # 型チェック
 | `src-tauri/src/engine.rs` | エンジンの実行ファイル名（`stater`）、起動引数（`--serve --exit-with-stdin`）、探す場所 |
 | `index.html` | ライブコマンド欄の例（`fadeto(...)` など）と、ステータスバーのキーの説明 |
 | `src/statebar.ts` ほか | 一部の表示文字列が Stater の用語を使う（`loop_count`、「switch to this state」、ミュートのエラー文の「lane」、メーターの説明の `meter.<kind>` など）。ヘッダの見出しは `capabilities.blockLabels` で変えられる |
-| `src-tauri/tauri.conf.json` | アプリ名と識別子（`lceditor`、`com.lceditor.app`） |
+| `src-tauri/tauri.conf.json` | アプリ名と識別子（`Live Coding Editor`、`com.lceditor.app`）。実行ファイル名は Cargo のパッケージ名（`lceditor`） |
 
 ### キー割り当て
 

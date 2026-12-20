@@ -23,7 +23,7 @@ struct Cli {
     /// Not used with --serve.
     file: Option<PathBuf>,
 
-    /// Wait for an editor (lceditor) on ws://127.0.0.1:<port>/lcp instead of playing a file.
+    /// Wait for an editor (Live Coding Editor) on ws://127.0.0.1:<port>/lcp instead of playing a file.
     /// Nothing plays until the editor evaluates code.
     #[arg(long)]
     serve: bool,

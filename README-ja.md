@@ -39,7 +39,7 @@ cargo run --release -- examples/demo.stater --no-status
 
 Windows では `run.cmd`（PowerShell からは `.\run.ps1`）を同じ引数で使う。
 
-専用エディタ lceditor が起動し、エディタがエンジン（`stater --serve`）を別プロセスとして起動する。
+専用エディタ Live Coding Editor が起動し、エディタがエンジン（`stater --serve`）を別プロセスとして起動する。
 両者は [`docs/protocol.md`](./docs/protocol.md) の WebSocket プロトコル（lcp）でつながる。
 
 `run.sh` を使わずに起動する場合は、エンジンをビルドしてから、`editor/` でエディタを開発モードで起動する：

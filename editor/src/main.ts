@@ -19,7 +19,7 @@ import { IS_MAC, IS_WINDOWS, keyLabel } from "./keys";
 
 const ENGINE_URL = "ws://127.0.0.1:7770/lcp";
 
-const DEFAULT_DOC = keyLabel(`// lceditor — ⌘↵ eval block at cursor · ⌘⇧↵ eval all · ⌘L command · ⌘. stop
+const DEFAULT_DOC = keyLabel(`// Live Coding Editor — ⌘↵ eval block at cursor · ⌘⇧↵ eval all · ⌘L command · ⌘. stop
 // knob: knob(value, min..max, exp) · steps: beat("x.x. x.xX") · meters: meter.level/scope/spectrum/keys() · ⌘M mute · ⌘⇧M solo
 tempo: 120
 
@@ -134,7 +134,7 @@ async function offerRecovery(view: EditorView, path: string | null, original: st
   const when = new Date(saved!.savedAt * 1000).toLocaleString();
   const yes = await ask(
     `${path ? file.basename(path) : "Untitled"} has unsaved changes (autosaved ${when}).\nRestore them?`,
-    { title: "lceditor", kind: "warning", okLabel: "Restore", cancelLabel: "Discard" },
+    { title: "Live Coding Editor", kind: "warning", okLabel: "Restore", cancelLabel: "Discard" },
   );
   if (!yes) {
     await autosaver.clear(path);
@@ -159,7 +159,7 @@ async function confirmDiscard(view: EditorView, doing: string): Promise<boolean>
   if (!dirty) return true;
   const name = currentPath ? file.basename(currentPath) : "Untitled";
   const r = await message(`Do you want to save the changes to ${name} before ${doing}?\nYour changes will be lost if you don't save them.`, {
-    title: "lceditor",
+    title: "Live Coding Editor",
     kind: "warning",
     buttons: { yes: "Save", no: "Don't Save", cancel: "Cancel" },
   });

@@ -38,7 +38,7 @@ cargo run --release -- examples/demo.stater --no-status
 
 On Windows, use `run.cmd` (or `.\run.ps1` from PowerShell) with the same arguments.
 
-This starts lceditor, the dedicated editor, which in turn starts the engine (`stater --serve`) as a separate process.
+This starts Live Coding Editor, the dedicated editor, which in turn starts the engine (`stater --serve`) as a separate process.
 They talk over the WebSocket protocol (lcp) defined in [`docs/protocol.md`](./docs/protocol.md).
 
 To start the editor without `run.sh`, build the engine once, then run the editor in dev mode from `editor/`:

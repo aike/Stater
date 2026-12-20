@@ -68,7 +68,7 @@ export async function installMenu(actions: MenuActions, recent: string[]): Promi
     MenuItem.new({ text, action, accelerator, enabled });
   const sep = () => PredefinedMenuItem.new({ item: "Separator" });
   // 未保存の確認を通すため、標準の Quit は使わない
-  const quit = () => item("Quit lceditor", () => actions.quit(), "CmdOrCtrl+Q");
+  const quit = () => item("Quit Live Coding Editor", () => actions.quit(), "CmdOrCtrl+Q");
 
   const recentItems = recent.length
     ? [...(await Promise.all(recent.map((p) => item(recentLabel(p), () => actions.openRecent(p))))), await sep()]
@@ -116,7 +116,7 @@ export async function installMenu(actions: MenuActions, recent: string[]): Promi
 
   if (IS_WINDOWS) {
     // Windows の About は、名前などの情報（metadata）を渡さないと何も表示しない
-    const name = await getName().catch(() => "lceditor");
+    const name = await getName().catch(() => "Live Coding Editor");
     const version = await getVersion().catch(() => undefined);
     const help = await Submenu.new({
       text: "Help",
@@ -141,7 +141,7 @@ export async function installMenu(actions: MenuActions, recent: string[]): Promi
   }
 
   const app = await Submenu.new({
-    text: "lceditor",
+    text: "Live Coding Editor",
     items: [
       await PredefinedMenuItem.new({ item: { About: null } }),
       await sep(),
