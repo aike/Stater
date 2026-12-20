@@ -67,7 +67,7 @@ let dirty = false;
 function updateTitle() {
   const name = currentPath ? file.basename(currentPath) : "untitled";
   const mark = dirty ? " •" : "";
-  appWindow.setTitle(`${name}${mark} — lceditor`).catch(() => {});
+  appWindow.setTitle(`${name}${mark} — Live Coding Editor`).catch(() => {});
   fileStatus.textContent = (currentPath ?? "(unsaved)") + mark;
 }
 
