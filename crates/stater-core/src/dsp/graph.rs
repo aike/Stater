@@ -7,9 +7,10 @@ use crate::dsp::filter::{Filter, FilterKind};
 use crate::dsp::fx::{Bitcrush, Chorus, Delay, Distortion, Reverb};
 use crate::dsp::lfo::{Lfo, LfoKind};
 use crate::dsp::osc::{Osc, OscKind};
+use crate::dsp::ramp::{Ramp, RampKind};
 use crate::dsp::sample::{SampleData, SampleMode, SamplePlayer};
 use crate::dsp::util_nodes::{BeatCell, ControlCell, Gain, KnobNode, Pan};
-use crate::dsp::{Chain, ChainStep, MathNode, MathOp, Node, ParamSource};
+use crate::dsp::{Chain, ChainStep, MathNode, MathOp, Node, NodeCtx, ParamSource, Stereo};
 use crate::lang::lexer::TimeUnit;
 
 #[derive(Clone, Debug)]
@@ -255,6 +256,14 @@ fn node_display_name(n: &NodeExpr) -> String {
     }
 }
 
+/// パラメータ位置の `eg.*`：入力を 1 にして、エンベロープの値を出す
+struct EnvelopeValue(Box<dyn Node>);
+impl Node for EnvelopeValue {
+    fn process(&mut self, ctx: &NodeCtx, _input: Stereo) -> Stereo {
+        self.0.process(ctx, (1.0, 1.0))
+    }
+}
+
 pub fn build_param(expr: &Expr, env: &Env, ctx: &mut BuildCtx) -> Result<ParamSource, String> {
     if !contains_knob(expr) {
         if let Some(v) = try_const(expr, env, ctx.tempo) {
@@ -268,6 +277,10 @@ pub fn build_param(expr: &Expr, env: &Env, ctx: &mut BuildCtx) -> Result<ParamSo
         },
         Expr::Node(node_expr) => {
             let node = build_builtin_node(node_expr, env, ctx)?;
+            // eg.* は入力に倍率を掛けるノードなので、パラメータ位置では 1 を入れて、エンベロープの値（0〜1）そのものを出す
+            if node_expr.namespace.as_deref() == Some("eg") {
+                return Ok(ParamSource::Dyn(Box::new(EnvelopeValue(node))));
+            }
             Ok(ParamSource::Dyn(node))
         }
         Expr::BinOp(l, op, r) => {
@@ -440,6 +453,29 @@ fn build_builtin_node(n: &NodeExpr, env: &Env, ctx: &mut BuildCtx) -> Result<Box
             let min = param_or(&n.args, env, ctx, "min", 1, 0.0)?;
             let max = param_or(&n.args, env, ctx, "max", 2, 1.0)?;
             Ok(Box::new(Lfo::new(lk, rate_hz, min, max)))
+        }
+        (Some("ramp"), kind) => {
+            let rk = match kind {
+                "up" => RampKind::Up,
+                "down" => RampKind::Down,
+                "exp_up" => RampKind::ExpUp,
+                "exp_down" => RampKind::ExpDown,
+                other => return Err(format!("unknown ramp.{} (ramp.up, ramp.down, ramp.exp_up or ramp.exp_down; line {})", other, n.line)),
+            };
+            if let Some(Arg::Named(name, _)) = n.args.iter().find(|a| matches!(a, Arg::Named(k, _) if !matches!(k.as_str(), "time" | "min" | "max"))) {
+                return Err(format!("ramp.{}: unknown parameter '{}' (time, min, max) (line {})", kind, name, n.line));
+            }
+            if n.args.iter().filter(|a| matches!(a, Arg::Positional(_))).count() > 3 {
+                return Err(format!("ramp.{} takes time, min and max (line {})", kind, n.line));
+            }
+            let Some(time) = arg(&n.args, "time", 0) else {
+                return Err(format!("ramp.{} needs a time, e.g. ramp.{}(4bars) (line {})", kind, kind, n.line));
+            };
+            let seconds = try_const(time, env, ctx.tempo)
+                .ok_or_else(|| format!("ramp.{}: 'time' must be a constant value such as 4bars or 2s (line {})", kind, n.line))?;
+            let min = param_or(&n.args, env, ctx, "min", 1, 0.0)?;
+            let max = param_or(&n.args, env, ctx, "max", 2, 1.0)?;
+            Ok(Box::new(Ramp::new(rk, seconds, min, max)))
         }
         (None, "gain") => {
             // 引数は amount だけ。打ち間違いで黙って 1.0 にならないよう、ほかの引数はエラーにする

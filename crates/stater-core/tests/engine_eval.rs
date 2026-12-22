@@ -806,3 +806,66 @@ fn entry_void_starts_nothing_until_fadeto() {
     assert!(e.active_state_name().is_none());
 }
 
+/// 連続モードのレーン 1 本を鳴らし、指定した時刻（秒）の出力（左）を返す
+fn values_at(chain: &str, times: &[f64]) -> Vec<f32> {
+    let src = format!("tempo: 120\nstate a {{\n loop_bars: 8\n lane p {{\n  {chain} |> out\n }}\n}}\n");
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, &src, 1);
+    let mut out = vec![];
+    let mut i = 0usize;
+    for &t in times {
+        let target = (t * SR) as usize;
+        let mut v = 0.0;
+        while i <= target {
+            v = e.process_sample().0;
+            i += 1;
+        }
+        out.push(v);
+    }
+    out
+}
+
+/// ramp.* は作られたときから time かけて一度だけ動き、最後の値で止まる
+#[test]
+fn ramps_move_once_and_hold() {
+    let t = [0.0, 0.5, 0.999, 1.5, 3.0];
+    let near = |got: &[f32], want: &[f32]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01);
+    // min / max は省略できる（0〜1）
+    let up = values_at("ramp.up(1s)", &t);
+    assert!(near(&up, &[0.0, 0.5, 1.0, 1.0, 1.0]), "{up:?}");
+    let down = values_at("ramp.down(2beats)", &t); // 120bpm で 2 拍 = 1 秒
+    assert!(near(&down, &[1.0, 0.5, 0.0, 0.0, 0.0]), "{down:?}");
+    let ranged = values_at("ramp.up(1s, min: 0.2, max: 0.6)", &t);
+    assert!(near(&ranged, &[0.2, 0.4, 0.6, 0.6, 0.6]), "{ranged:?}");
+    let positional = values_at("ramp.down(1s, 0.2, 0.6)", &t);
+    assert!(near(&positional, &[0.6, 0.4, 0.2, 0.2, 0.2]), "{positional:?}");
+    // エクスポネンシャル：上がるときはゆっくり始まり、下がるときはすぐ大きく下がる。端はちょうど min / max
+    let eu = values_at("ramp.exp_up(1s)", &t);
+    assert!(eu[0].abs() < 1e-4 && eu[1] < 0.05 && (eu[3] - 1.0).abs() < 1e-4, "{eu:?}");
+    let ed = values_at("ramp.exp_down(1s)", &t);
+    assert!((ed[0] - 1.0).abs() < 1e-4 && ed[1] < 0.05 && ed[3].abs() < 1e-4, "{ed:?}");
+    // どちらも正なら等比：0.1→1 の真ん中は √0.1
+    let geo = values_at("ramp.exp_up(1s, min: 0.1, max: 1)", &t);
+    assert!((geo[1] - 0.1f32.sqrt()).abs() < 0.01, "{geo:?}");
+}
+
+#[test]
+fn ramp_argument_errors() {
+    for (args, want) in [("ramp.up()", "needs a time"), ("ramp.up(1s, mix: 1)", "unknown parameter"), ("ramp.sideways(1s)", "unknown ramp"), ("ramp.up(lfo.sine(1))", "constant")] {
+        let src = format!("state a {{\n lane p {{\n  osc.sine(220) |> gain({args}) |> out\n }}\n}}\n");
+        let mut e = Engine::new_idle(PathBuf::from("."), SR);
+        let err = e.apply_eval(&parse_source(&src).unwrap(), 1, &[], &[]).unwrap_err();
+        assert!(err.contains(want), "{args}: {err}");
+    }
+}
+
+/// パラメータ位置の eg.* はエンベロープの値（0〜1）を出す
+#[test]
+fn envelope_in_a_parameter_gives_its_value() {
+    // 周波数がとても低い矩形波は、しばらく 1 のまま
+    let v = values_at("osc.square(freq: 0.001) |> gain(eg.ar(a: 0, r: 1s))", &[0.0, 0.5, 1.5]);
+    assert!((v[0] - 1.0).abs() < 0.01 && (v[1] - 0.5).abs() < 0.01 && v[2].abs() < 1e-4, "{v:?}");
+    let v = values_at("osc.square(freq: 0.001) |> gain(eg.ar(a: 1s, r: 1s) * 0.5)", &[0.5]);
+    assert!((v[0] - 0.25).abs() < 0.01, "{v:?}");
+}

@@ -268,6 +268,7 @@ state main {
 | フィルター | `filter.lowpass` `filter.highpass` `filter.bandpass` `filter.notch` |
 | エンベロープ | `eg.perc(decay: 秒)`（叩く音） `eg.adsr(a, d, s, r)` `eg.ar(a, r)` |
 | エフェクト | `fx.reverb` `fx.delay` `fx.distortion` `fx.chorus` `fx.bitcrush` |
+| 値を動かす | `lfo.sine(rate, min, max)`（揺らす） `ramp.up(8bars)` `ramp.down` `ramp.exp_up` `ramp.exp_down`（一度だけ動かす） |
 | その他 | `gain(量)` `pan(-1〜1)` `out` |
 
 キックとハイハットを作ってみます。
