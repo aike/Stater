@@ -378,6 +378,9 @@ impl Parser {
 
     fn parse_state_decl(&mut self) -> PResult<StateDecl> {
         self.advance(); // state
+        if self.check_ident(VOID) {
+            return Err(self.err("'void' is the nameless silent state and cannot be used as a state name"));
+        }
         let name = self.expect_ident()?;
         self.expect(Token::LBrace)?;
         let mut tempo = None;
@@ -946,11 +949,12 @@ impl Parser {
         let name = self.expect_ident()?;
         self.expect(Token::LParen)?;
         if name == "fadeto" {
-            // fadeto() / fadeto(8bars)：無名のステート（無音）へフェードアウトする
-            let state = if matches!(self.peek(), Token::Ident(_)) { Some(self.expect_ident()?) } else { None };
-            let time = if state.is_none() && matches!(self.peek(), Token::Time(..)) {
+            // fadeto() / fadeto(8bars)：無名のステート（無音）へフェードアウトする。fadeto(void[, 8bars]) も同じ
+            let named = matches!(self.peek(), Token::Ident(_));
+            let state = if named { Some(self.expect_ident()?).filter(|s| s != VOID) } else { None };
+            let time = if !named && matches!(self.peek(), Token::Time(..)) {
                 self.parse_time_literal()?
-            } else if state.is_some() && matches!(self.peek(), Token::Comma) {
+            } else if named && matches!(self.peek(), Token::Comma) {
                 self.advance();
                 self.parse_time_literal()?
             } else {
@@ -959,10 +963,13 @@ impl Parser {
             self.expect(Token::RParen)?;
             return Ok(TransitionCall::Fadeto { state, time });
         }
-        let state = self.expect_ident()?;
         let result = match name.as_str() {
             "goto" => {
-                let timing = if matches!(self.peek(), Token::Comma) {
+                // goto() / goto(void[, bar])：無名のステート（無音）へ。goto(bar) はステート bar への遷移なので、
+                // 行き先を書かないときはタイミングも書けない
+                let named = !matches!(self.peek(), Token::RParen);
+                let state = if named { Some(self.expect_ident()?).filter(|s| s != VOID) } else { None };
+                let timing = if named && matches!(self.peek(), Token::Comma) {
                     self.advance();
                     self.parse_timing_literal()?
                 } else {

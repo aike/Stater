@@ -365,9 +365,14 @@ pub struct OnClause {
     pub line: usize,
 }
 
+/// 無名のステート（無音）の別名。`fadeto(void)` は `fadeto()`、`goto(void)` は `goto()` と同じで、
+/// `entry: void` なら何も鳴らさずに始める。ステートの名前には使えない
+pub const VOID: &str = "void";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransitionCall {
-    Goto { state: String, timing: Timing },
+    /// `state` が None なら、無名のステート（無音）へ：鳴っている音を自然にリリースさせて止まる
+    Goto { state: Option<String>, timing: Timing },
     /// `state` が None なら、無名のステート（無音）へ：フェードアウトして止まる
     Fadeto { state: Option<String>, time: TimeLit },
 }

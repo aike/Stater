@@ -128,7 +128,7 @@ fn fm_example_states_play() {
     let names: Vec<&str> = program.states.iter().map(|s| s.name.as_str()).collect();
     for st in &program.states {
         for oc in &st.on_clauses {
-            if let TransitionCall::Fadeto { state: Some(t), .. } | TransitionCall::Goto { state: t, .. } = &oc.action {
+            if let TransitionCall::Fadeto { state: Some(t), .. } | TransitionCall::Goto { state: Some(t), .. } = &oc.action {
                 assert!(names.contains(&t.as_str()), "{}: unknown target {t}", st.name);
             }
         }

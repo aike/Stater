@@ -334,7 +334,7 @@ impl Server {
                 let (ItemKind::State, Some(name)) = (b.kind, b.name.clone()) else {
                     return vec![lcp::err(id, code::COMMAND_FAILED, format!("'{}' is not a state", block_id), json!({}))];
                 };
-                let call = TransitionCall::Goto { state: name, timing: Timing::Bar };
+                let call = TransitionCall::Goto { state: Some(name), timing: Timing::Bar };
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 let _ = self.cmd_tx.send(AudioCmd::Exec { call, reply: tx });
                 match rx.recv_timeout(REPLY_TIMEOUT) {

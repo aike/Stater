@@ -78,22 +78,26 @@ lane kick {
 | 関数 | 意味 | 第2引数 | デフォルト |
 |---|---|---|---|
 | `goto(state)` / `goto(state, timing)` | ハードスイッチ | `timing`: `loop_end` \| `bar` \| `immediate` | `loop_end` |
+| `goto()` / `goto(void)` / `goto(void, timing)` | 無名のステート（無音）へハードスイッチ：止まる | `timing`: 同上 | `loop_end` |
 | `fadeto(state)` / `fadeto(state, time)` | クロスフェード | `time`: 時間リテラル（例: `4bars`, `2s`） | `4bars` |
-| `fadeto()` / `fadeto(time)` | 無名のステート（無音）へフェードアウト | `time`: 時間リテラル | `4bars` |
+| `fadeto()` / `fadeto(time)` / `fadeto(void)` / `fadeto(void, time)` | 無名のステート（無音）へフェードアウト | `time`: 時間リテラル | `4bars` |
 
 ```stater
 goto(drop)                 // 次のループの終わりでハードスイッチ（デフォルト）
 goto(drop, bar)             // 次の小節の頭でハードスイッチ
 goto(drop, immediate)       // 即座にハードスイッチ
+goto()                      // 次のループの終わりで止まる（goto(void) と同じ）
+goto(void, bar)             // 次の小節の頭で止まる
 fadeto(drop)                 // 次の小節の頭から4小節かけてクロスフェード（デフォルト）
 fadeto(drop, 8bars)          // 次の小節の頭から8小節かけてクロスフェード
-fadeto()                     // 次の小節の頭から4小節かけてフェードアウトし、止まる
-fadeto(8bars)                // 8小節かけてフェードアウト
+fadeto()                     // 次の小節の頭から4小節かけてフェードアウトし、止まる（fadeto(void) と同じ）
+fadeto(8bars)                // 8小節かけてフェードアウト（fadeto(void, 8bars) と同じ）
 ```
 
 - **`goto`（ハードスイッチ）**: `timing` で指定したタイミングで、旧ステートは新しいノートのトリガーを止め、鳴っている音は自然にリリースして消える（ハードカットしない）。新ステートは同タイミングでフレッシュなインスタンスとして開始する。
 - **`fadeto`（クロスフェード）**: 次の小節の頭で自動的にクロスフェードを開始し（開始タイミングは固定で調整不可）、`time` で指定した時間をかけて旧ステートの音量が下がり、新ステートの音量が上がる（等パワークロスフェード）。フェード中は両方のステートが独立したトランスポート（テンポ・ループ位置）で並行して鳴る。フェード完了後、旧ステートのインスタンスは破棄される。
-- **無名のステート（無音）**: システムが用意する、名前のない無音のステート。何も鳴っていない状態（停止中）がこれにあたる。ステート名を書かない `fadeto()` / `fadeto(time)` は、ここへのクロスフェード、つまりフェードアウトになり、フェードが終わると止まる（バスの残響は自然に減衰する）。無名のステートから `fadeto(state)` / `fadeto(state, time)` を実行すると、待たずにすぐ `state` を始め、`time` をかけてフェードインする。曲の終わりに `on loop_count >= 4 => fadeto(8bars)` のように使う。
+- **無名のステート（無音）**: システムが用意する、名前のない無音のステート。何も鳴っていない状態（停止中）がこれにあたる。ステート名を書かない `fadeto()` / `fadeto(time)` は、ここへのクロスフェード、つまりフェードアウトになり、フェードが終わると止まる（バスの残響は自然に減衰する）。ステート名を書かない `goto()` は、ここへのハードスイッチで、`timing` のタイミングで新しい音を止め、鳴っている音は自然にリリースして消える（`goto` で出ていくステートと同じ）。無名のステートから `fadeto(state)` / `fadeto(state, time)` を実行すると、待たずにすぐ `state` を始め、`time` をかけてフェードインする（`goto(state)` ならフェードなしですぐ始まる）。曲の終わりに `on loop_count >= 4 => fadeto(8bars)` のように使う。
+- **`void`**: 無名のステートを指す名前。行き先を書く位置に置けて、`fadeto(void)` は `fadeto()`、`goto(void)` は `goto()` と同じ。タイミングや時間を付けるときは `goto(void, bar)` / `fadeto(void, 8bars)` と書く（`goto()` の中に `timing` だけを書くことはできない。`goto(bar)` は `bar` という名前のステートへの遷移になる）。`entry: void`（§4.1）にすると、何も鳴らさずに始まり、`fadeto(state)` でフェードインから曲を始められる。`void` はステートの名前には使えない。
 
 ### 2.4 タイムモデル
 
@@ -141,6 +145,8 @@ state lane pattern rate voice bus fn def let entry tempo loop_bars samples
 poly mono glide gate seed
 on goto fadeto loop_end bar immediate
 ```
+
+`void` は無名のステート（§2.3）の名前で、ステートの名前には使えない（レーンなど、ほかの名前には使える）。
 
 `c4`・`eb3`・`n60` のように音名や MIDI ノートとして読める語は識別子にならない（§3.3）。パターンの中の `x` はヒット（§3.3）。
 
@@ -208,6 +214,13 @@ bus_decl       := "bus" identifier "{" pipeline "}"
 
 ```stater
 entry: intro
+```
+
+`entry: void` にすると、無名のステート（無音、§2.3）から始まる。評価しても何も鳴らず、ライブコマンドの `fadeto(state)` / `fadeto(state, time)` で、そのステートがすぐにフェードインで始まる（`goto(state)` ならフェードなしで始まる）。曲をフェードインから始めたいときに使う。
+
+```stater
+entry: void
+// 評価してから、ライブコマンドで fadeto(main, 8bars)
 ```
 
 ### 4.1.1 `samples` 宣言（サンプルを探すフォルダ）
@@ -674,7 +687,9 @@ stater samples list dirt       # dirt の中のフォルダとファイル数
 on_clause      := "on" condition "=>" transition_call
 transition_call := "goto" "(" identifier ("," timing_literal)? ")"
                   | "fadeto" "(" identifier ("," time_literal)? ")"
+                  | "goto" "(" ")"                       // 無名のステート（無音）へ（§2.3）
                   | "fadeto" "(" time_literal? ")"       // 無名のステート（無音）へ（§2.3）
+                  // identifier が void なら、無名のステートへ（goto() / fadeto() と同じ）
 timing_literal := "loop_end" | "bar" | "immediate"
 
 condition  := expr  // loop_count, elapsed, bar, random() などを含む論理式
@@ -1237,9 +1252,9 @@ fadeto(build, 4bars)
 | ボイス (voice) | トリガーモードのレーンで、パターンの各ヒットごとにインスタンス化される信号グラフ |
 | バス (bus) | 複数レーンから送出できる共有 FX 経路 |
 | 遷移 (transition) | あるステートから別のステートへ切り替わること |
-| `goto` | ハードスイッチによる遷移。第2引数 `timing`（既定 `loop_end`）で切り替えタイミングを指定 |
+| `goto` | ハードスイッチによる遷移。第2引数 `timing`（既定 `loop_end`）で切り替えタイミングを指定。ステート名を省くと無名のステート（無音）へ移って止まる |
 | `fadeto` | クロスフェードによる遷移。第2引数 `time`（既定 `4bars`）でフェード時間を指定。ステート名を省くと無名のステート（無音）へのフェードアウト |
-| 無名のステート | システムが用意する名前のない無音のステート。`fadeto()` でここへフェードアウトし、ここから `fadeto(state)` でフェードインする |
+| 無名のステート | システムが用意する名前のない無音のステート。`fadeto()` でここへフェードアウトし、ここから `fadeto(state)` でフェードインする。`void` と書いて指せる（`goto(void)`、`fadeto(void)`、`entry: void`） |
 | クロスフェード | `fadeto` により、新旧ステートを一定時間並行して鳴らし、音量を入れ替える遷移方式 |
 | ライブコマンド | ソースファイルとは別に、ホスト（エディタの 1 行実行フィールドなど）から送られて一度だけ実行される命令（`goto` / `fadeto`） |
 | 量子化 | 遷移やホットリロードの反映タイミングをループ・小節などの境界に合わせること |

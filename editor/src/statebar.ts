@@ -182,7 +182,7 @@ export class StateBar {
     const pos = info.position;
     if (info.next) {
       const target = players.find((b) => b.id === info.next!.blockId);
-      const label = info.next.blockId === null ? "→ silence" : `→ ${target?.name ?? info.next.blockId}`;
+      const label = info.next.blockId === null ? "→ void" : `→ ${target?.name ?? info.next.blockId}`;
       const n = note(label + remainingLabel(info.next.atBeat, pos, null));
       n.classList.add("sb-next-label");
       this.live.next = { el: n, label, atBeat: info.next.atBeat };

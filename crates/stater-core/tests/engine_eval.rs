@@ -252,7 +252,7 @@ fn pending_transition_is_reported_until_it_fires() {
     eval_all(&mut e, &mut s, src, 1);
     let _ = peak(&mut e, 0.5); // 1 拍目の途中
     e.drain_events();
-    e.exec_command(TransitionCall::Goto { state: "b".into(), timing: Timing::Bar }).unwrap();
+    e.exec_command(TransitionCall::Goto { state: Some("b".into()), timing: Timing::Bar }).unwrap();
     let next = e.drain_events().into_iter().find_map(|ev| match ev {
         EngineEvent::NextChanged { next } => Some(next),
         _ => None,
@@ -727,3 +727,82 @@ fn fadeto_state_fades_in_from_silence() {
     assert!(start < 0.2, "fades in: {start}");
     assert!((full - 0.5).abs() < 0.02, "full level after the fade: {full}");
 }
+
+/// void は無名のステートの別名：fadeto(void) は fadeto() と同じ
+#[test]
+fn void_names_the_nameless_state() {
+    use stater_core::lang::ast::{Timing, TransitionCall};
+    use stater_core::lang::lexer::TimeUnit;
+    let fade = |src: &str| match parse_command(src).unwrap() {
+        TransitionCall::Fadeto { state, time } => (state, time.value, time.unit),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(fade("fadeto(void)"), (None, 4.0, TimeUnit::Bars));
+    assert_eq!(fade("fadeto(void, 8bars)"), (None, 8.0, TimeUnit::Bars));
+    assert!(parse_source("state a {\n on loop_count >= 2 => fadeto(void, 2bars)\n}\n").is_ok());
+    // goto() / goto(void) / goto(void, timing) も無名のステートへ
+    let goto = |src: &str| match parse_command(src).unwrap() {
+        TransitionCall::Goto { state, timing } => (state, timing),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(goto("goto()"), (None, Timing::LoopEnd));
+    assert_eq!(goto("goto(void)"), (None, Timing::LoopEnd));
+    assert_eq!(goto("goto(void, bar)"), (None, Timing::Bar));
+    assert_eq!(goto("goto(a, immediate)"), (Some("a".to_string()), Timing::Immediate));
+    assert!(parse_source("state a {\n on loop_count >= 2 => goto()\n}\n").is_ok());
+    // ステートの名前には使えない
+    let err = parse_source("state void {\n}\n").unwrap_err().to_string();
+    assert!(err.contains("void"), "{err}");
+    // 名前の一部なら普通のステート名
+    assert!(parse_source("state void2 {\n}\n").is_ok());
+}
+
+/// goto(void, bar) で、次の小節の頭に新しい音を止め、止まった状態になる
+#[test]
+fn goto_void_stops_at_the_timing() {
+    let src = "tempo: 120\nstate a {\n loop_bars: 1\n lane p {\n  osc.sine(freq: 220) |> gain(0.5) |> out\n }\n lane h {\n  pattern: beat(\"x...\")\n  rate: 1/4\n  voice { osc.sine(freq: 440) |> eg.perc(decay: 0.5) |> gain(0.3) |> out }\n }\n}\n";
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, src, 1);
+    let _ = peak(&mut e, 0.5);
+    assert_eq!(e.exec_command(parse_command("goto(void, bar)").unwrap()).unwrap(), "goto void (at next bar)");
+    assert_eq!(e.next_transition().map(|(s, _)| s), Some(None));
+    // 1 小節 = 2 秒。2 秒までは鳴っている
+    assert!(peak(&mut e, 1.4) > 0.4);
+    assert_eq!(e.active_state_name(), Some("a"));
+    let _ = peak(&mut e, 0.2);
+    assert!(e.active_state_name().is_none());
+    assert!(e.position_now().is_none());
+    // 鳴り終わったあとは無音
+    let _ = peak(&mut e, 3.0);
+    assert!(peak(&mut e, 0.5) < 1e-6);
+    assert_eq!(e.exec_command(parse_command("goto()").unwrap()).unwrap(), "already silent");
+    // 止まっているところから goto(a) なら、フェードなしですぐに始まる
+    e.exec_command(parse_command("goto(a)").unwrap()).unwrap();
+    assert_eq!(e.active_state_name(), Some("a"));
+}
+
+/// entry: void なら、評価しても何も鳴らさず、fadeto(a) でフェードインから始まる
+#[test]
+fn entry_void_starts_nothing_until_fadeto() {
+    let src = format!("entry: void\n{}", FADE_SRC.replace(" on loop_count >= 1 => fadeto(2bars)\n", ""));
+    let mut e = Engine::new_idle(PathBuf::from("."), SR);
+    let mut s = Session::new();
+    eval_all(&mut e, &mut s, &src, 1);
+    assert!(e.active_state_name().is_none());
+    assert!(peak(&mut e, 0.5) < 1e-6);
+    // もう一度評価しても始まらない
+    eval_all(&mut e, &mut s, &src, 2);
+    assert!(e.active_state_name().is_none());
+    e.exec_command(parse_command("fadeto(a, 1bar)").unwrap()).unwrap();
+    assert_eq!(e.active_state_name(), Some("a"));
+    let start = peak(&mut e, 0.2);
+    let _ = peak(&mut e, 1.8);
+    let full = peak(&mut e, 0.5);
+    assert!(start < 0.2, "fades in: {start}");
+    assert!((full - 0.5).abs() < 0.02, "full level after the fade: {full}");
+    // ファイルから直接鳴らす（Engine::new）ときも何も始めない
+    let e = Engine::new(&parse_source(&src).unwrap(), PathBuf::from("."), SR).unwrap();
+    assert!(e.active_state_name().is_none());
+}
+

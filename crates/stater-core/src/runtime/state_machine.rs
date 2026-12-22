@@ -1082,6 +1082,10 @@ impl Engine {
         };
         engine.sync_controls(program, &[]);
         engine.apply_reload(program)?;
+        if engine.entry.as_deref() == Some(VOID) {
+            // entry: void：何も鳴らさずに始める
+            return Ok(engine);
+        }
         let entry_name = engine.entry.clone().or_else(|| program.states.first().map(|s| s.name.clone()));
         let entry_name = entry_name.ok_or_else(|| "program has no states".to_string())?;
         let decl = engine
@@ -1334,11 +1338,15 @@ impl Engine {
         self.sync_controls(program, control_values);
 
         if self.active.is_none() {
-            let name = self
-                .entry
-                .clone()
-                .filter(|e| self.state_defs.contains_key(e))
-                .or_else(|| start_candidates.iter().find(|n| self.state_defs.contains_key(*n)).cloned());
+            // entry: void なら、評価しても何も始めない（`fadeto(state)` などで始める）
+            let name = match self.entry.as_deref() {
+                Some(VOID) => None,
+                _ => self
+                    .entry
+                    .clone()
+                    .filter(|e| self.state_defs.contains_key(e))
+                    .or_else(|| start_candidates.iter().find(|n| self.state_defs.contains_key(*n)).cloned()),
+            };
             if let Some(name) = name {
                 let decl = self.state_defs.get(&name).cloned().expect("checked above");
                 let inst = self.instantiate_state(&decl)?;
@@ -1476,14 +1484,23 @@ impl Engine {
     /// ライブコマンド（`goto` / `fadeto`）を実行する。成功時は説明文を返す。
     pub fn exec_command(&mut self, call: TransitionCall) -> Result<String, String> {
         let (target, when) = match &call {
-            TransitionCall::Goto { state, timing } => (
-                state.clone(),
-                match timing {
+            TransitionCall::Goto { state, timing } => {
+                let when = match timing {
                     Timing::Immediate => "now",
                     Timing::Bar => "at next bar",
                     Timing::LoopEnd => "at loop end",
-                },
-            ),
+                };
+                let Some(state) = state else {
+                    // 無名のステート（無音）へ：鳴っている音は自然にリリースさせて止まる
+                    if self.active.is_none() {
+                        return Ok("already silent".to_string());
+                    }
+                    self.pending_transition = Some(call);
+                    self.report_next();
+                    return Ok(format!("goto void ({})", when));
+                };
+                (state.clone(), when)
+            }
             TransitionCall::Fadeto { state: None, .. } => {
                 // 無名のステート（無音）へフェードアウトする
                 if self.active.is_none() {
@@ -1491,7 +1508,7 @@ impl Engine {
                 }
                 self.pending_transition = Some(call);
                 self.report_next();
-                return Ok("fadeto silence (from next bar)".to_string());
+                return Ok("fadeto void (from next bar)".to_string());
             }
             TransitionCall::Fadeto { state: Some(state), time } => {
                 if !self.state_defs.contains_key(state) {
@@ -1585,7 +1602,7 @@ impl Engine {
         let t = &active.transport;
         let (state, wait) = match call {
             TransitionCall::Goto { state, timing } => (
-                Some(state.clone()),
+                state.clone(),
                 match timing {
                     Timing::Immediate => 0.0,
                     Timing::Bar => t.samples_to_next_bar(),
@@ -1698,7 +1715,22 @@ impl Engine {
 
     fn start_transition(&mut self, action: TransitionCall) {
         let target_name = match &action {
-            TransitionCall::Goto { state, .. } => state.clone(),
+            TransitionCall::Goto { state: Some(state), .. } => state.clone(),
+            TransitionCall::Goto { state: None, .. } => {
+                // 無名のステート（無音）へ：新しい音は鳴らさず、鳴っている音は自然にリリースさせて止まる（goto と同じ）
+                if let Some(mut old) = self.active.take() {
+                    old.tail_only = true;
+                    old.mix_frozen = true;
+                    let tail = old.tail_seconds().clamp(8.0, 300.0);
+                    let safety_total = (tail * self.sample_rate) as u64;
+                    self.crossfade = Some(Crossfade { old, elapsed: 0, total: safety_total, hard: true, incoming: false });
+                }
+                self.fade_in = None;
+                self.pending_transition = None;
+                self.report_next();
+                self.events.push(EngineEvent::ActiveChanged { state: None, at_beat: self.beat_clock });
+                return;
+            }
             TransitionCall::Fadeto { state: Some(state), .. } => state.clone(),
             TransitionCall::Fadeto { state: None, time } => {
                 // 無名のステート（無音）へ：今のステートをフェードアウトして、止まった状態になる
