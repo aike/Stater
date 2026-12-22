@@ -630,6 +630,37 @@ fn gain_scales_level() {
     assert!((level("amount: knob(0.5)") - 0.4).abs() < 0.02, "knob");
 }
 
+/// パラメータ位置の osc.* は毎サンプル読まれるので、freq に入れると FM、gain に入れるとリングモジュレーションになる
+#[test]
+fn oscillator_in_a_parameter_modulates_at_audio_rate() {
+    let render = |chain: &str| {
+        let src = format!("tempo: 120\nstate a {{\n loop_bars: 1\n lane p {{\n  {chain} |> out\n }}\n}}\n");
+        let mut e = Engine::new_idle(PathBuf::from("."), SR);
+        let mut s = Session::new();
+        eval_all(&mut e, &mut s, &src, 1);
+        (0..(0.1 * SR) as usize).map(|_| e.process_sample().0).collect::<Vec<f32>>()
+    };
+    let max_diff = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+    let plain = render("osc.sine(440)");
+    // 振れ幅 0 なら元のサイン波と同じ
+    assert!(max_diff(&plain, &render("osc.sine(440 + osc.sine(440) * 0)")) < 1e-4);
+    // 振れ幅をつけると波形が変わる（順番でも名前付きでも書ける）
+    assert!(max_diff(&plain, &render("osc.sine(440 + osc.sine(440) * 300)")) > 0.5);
+    assert!(max_diff(&plain, &render("osc.sine(freq: 440 + osc.sine(freq: 440) * 300)")) > 0.5);
+    // 振れ幅がキャリアを超えても（瞬間の周波数が負でも）振幅は崩れない
+    let deep = render("osc.sine(220 + osc.sine(110) * 1000)");
+    assert!(deep.iter().all(|v| v.is_finite() && v.abs() <= 1.0 + 1e-6));
+    // gain に入れるとリングモジュレーション：2 つのサイン波の積
+    let ring = render("osc.sine(440) |> gain(osc.sine(30))");
+    let product: Vec<f32> = (0..ring.len())
+        .map(|i| {
+            let t = i as f64 / SR;
+            ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * (2.0 * std::f64::consts::PI * 30.0 * t).sin()) as f32
+        })
+        .collect();
+    assert!(max_diff(&ring, &product) < 1e-3, "{}", max_diff(&ring, &product));
+}
+
 /// gain は amount 以外の引数をエラーにする
 #[test]
 fn gain_rejects_other_parameters() {
