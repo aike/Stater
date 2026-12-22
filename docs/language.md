@@ -884,9 +884,6 @@ goto(drop, bar)
 | `fx.distortion(drive)` | drive: 0.0-1.0 |
 | `fx.chorus(rate, depth, mix)` | rate: Hz, depth/mix: 0.0-1.0 |
 | `fx.bitcrush(bits, downsample)` | bits: 1-16, downsample: 整数間引き率 |
-| `fx.volume(gain)` | gain: 0.0-1.0 既定1.0（範囲外は 0.0〜1.0 に収める）。ほかの引数はエラー |
-
-`fx.volume` は音量だけを変える。元の音源（`synth.va` の `level` など）のパラメータを触らずに音量を調整したいとき、後段につなぐ（例：`synth.va(preset: warm_pad) |> fx.volume(gain: knob(0.6)) |> out`）。
 
 ### 8.5 モジュレーションソース
 
@@ -900,7 +897,7 @@ goto(drop, bar)
 
 | ノード | 説明 |
 |---|---|
-| `gain(amount)` | 振幅倍率 |
+| `gain(amount)` | 振幅倍率。amount 既定 1.0。ほかの引数はエラー。元の音源（`synth.va` の `level` など）を触らずに音量を変えたいときは後段につなぐ（例：`synth.va(preset: warm_pad) \|> gain(knob(0.6)) \|> out`） |
 | `pan(position)` | -1.0(左) 〜 1.0(右) |
 | `send(bus, amount?)` | 指定バスへ並行して送出（信号は `out` にもそのまま流れ続ける）。amount 既定 1.0 |
 | `out` | マスターバスへの終端。レーン/パイプラインの終点として必須 |

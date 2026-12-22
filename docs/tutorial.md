@@ -267,7 +267,7 @@ state main {
 | 発振器 | `osc.sine` `osc.saw` `osc.square` `osc.triangle` `osc.noise()` |
 | フィルター | `filter.lowpass` `filter.highpass` `filter.bandpass` `filter.notch` |
 | エンベロープ | `eg.perc(decay: 秒)`（叩く音） `eg.adsr(a, d, s, r)` `eg.ar(a, r)` |
-| エフェクト | `fx.reverb` `fx.delay` `fx.distortion` `fx.chorus` `fx.bitcrush` `fx.volume(gain: 0〜1)`（音量だけを下げる） |
+| エフェクト | `fx.reverb` `fx.delay` `fx.distortion` `fx.chorus` `fx.bitcrush` |
 | その他 | `gain(量)` `pan(-1〜1)` `out` |
 
 キックとハイハットを作ってみます。

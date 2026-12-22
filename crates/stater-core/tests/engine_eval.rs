@@ -614,31 +614,30 @@ fn elapsed_compares_with_time_literals() {
     }
 }
 
-/// fx.volume(gain) は後段で音量だけを変える（0.0〜1.0 に収める）
+/// gain(amount) は振幅倍率。後段につないで音量を変える
 #[test]
-fn fx_volume_scales_level() {
-    let src = |vol: &str| format!("tempo: 120\nstate a {{\n loop_bars: 1\n lane p {{\n  osc.sine(freq: 220) |> gain(0.8) |> fx.volume({vol}) |> out\n }}\n}}\n");
-    let level = |vol: &str| {
+fn gain_scales_level() {
+    let src = |g: &str| format!("tempo: 120\nstate a {{\n loop_bars: 1\n lane p {{\n  osc.sine(freq: 220) |> gain(0.8) |> gain({g}) |> out\n }}\n}}\n");
+    let level = |g: &str| {
         let mut e = Engine::new_idle(PathBuf::from("."), SR);
         let mut s = Session::new();
-        eval_all(&mut e, &mut s, &src(vol), 1);
+        eval_all(&mut e, &mut s, &src(g), 1);
         peak(&mut e, 0.2)
     };
-    assert!((level("gain: 0.5") - 0.4).abs() < 0.02, "{}", level("gain: 0.5"));
+    assert!((level("amount: 0.5") - 0.4).abs() < 0.02, "{}", level("amount: 0.5"));
     assert!((level("0.25") - 0.2).abs() < 0.02, "positional");
     assert!((level("") - 0.8).abs() < 0.02, "default 1.0");
-    assert!((level("gain: 2") - 0.8).abs() < 0.02, "clamped to 1.0");
-    assert!(level("gain: -1") < 1e-6, "clamped to 0.0");
-    assert!((level("gain: knob(0.5)") - 0.4).abs() < 0.02, "knob");
+    assert!((level("amount: knob(0.5)") - 0.4).abs() < 0.02, "knob");
 }
 
+/// gain は amount 以外の引数をエラーにする
 #[test]
-fn fx_volume_rejects_other_parameters() {
-    for args in ["amount: 0.5", "0.5, 0.2", "gain: 0.5, mix: 1"] {
-        let src = format!("state a {{\n lane p {{\n  osc.sine(freq: 220) |> fx.volume({args}) |> out\n }}\n}}\n");
+fn gain_rejects_other_parameters() {
+    for args in ["gain: 0.5", "0.5, 0.2", "amount: 0.5, mix: 1"] {
+        let src = format!("state a {{\n lane p {{\n  osc.sine(freq: 220) |> gain({args}) |> out\n }}\n}}\n");
         let mut e = Engine::new_idle(PathBuf::from("."), SR);
         let err = e.apply_eval(&parse_source(&src).unwrap(), 1, &[], &[]).unwrap_err();
-        assert!(err.contains("fx.volume"), "{args}: {err}");
+        assert!(err.contains("gain"), "{args}: {err}");
     }
 }
 
