@@ -146,37 +146,32 @@ docs/tutorial.md      step-by-step tutorial (Japanese)
 docs/language.md      language specification
 docs/protocol.md      editor <-> engine protocol (L1, live commands, L2 — knobs, mute/solo — and L3 — clock, meters — implemented)
 docs/editor.md        editor specification
+docs/history.md       design history: the original idea and what changed (Japanese)
 examples/             .stater examples
 ```
 
 `cargo build` / `cargo run` at the root target the engine only; run the editor with `./run.sh`, or `npm run tauri dev` in `editor/` (see `editor/README.md`).
 
-## Known simplifications vs. the spec (v1)
+## Known simplifications (v1)
 
-This is a from-scratch, single-pass implementation, so a few corners of
-`docs/language.md` are implemented as a deliberately simpler subset rather than in
-full:
+A few corners are deliberately kept simple:
 
-- **Hot-reload granularity is two-tier, not three-tier.** The spec describes
-  continuous numeric parameters ramping in immediately (~30ms) while only
-  structural changes wait for the next loop boundary. This implementation
-  defers *all* audio-graph edits to the active state's lanes to the next loop
-  boundary (still glitch-free, just less immediate for a lone number tweak);
-  only `on`-clause edits get the faster, bar-quantized path described in the
-  spec. Implementing true in-place parameter ramping would require every unit
-  generator to expose a live-patchable parameter interface, which was out of
-  scope for this pass. Unchanged lanes within an edited state are detected via
-  a structural diff and are *not* rebuilt, so their oscillator phase/filter
-  state/voices survive an edit to a sibling lane.
+- **Only knobs and step buttons change the sound immediately.** Changing just the value of a
+  `knob(...)` (smoothed over about 30 ms) or the steps of a `beat("...")` without
+  changing its length takes effect right away. Any other
+  edit to the active state's lanes, including a plain number such as
+  `cutoff: 800`, waits for the next loop boundary, and `on`-clause edits wait
+  for the next bar (`docs/language.md` §7.2). Unchanged lanes within an edited
+  state are detected via a structural diff and are *not* rebuilt, so their
+  oscillator phase/filter state/voices survive an edit to a sibling lane.
 - **`goto`'s tail behavior is approximate.** Per spec, a hard `goto` should let
   already-sounding notes ring out naturally while suppressing new triggers.
   This is implemented (triggered lanes stop scheduling new voices, continuous
   lanes mute immediately, existing voices play out their envelope/sample
   tail), bounded by a safety cutoff (at least 8 seconds, longer while a
   reverb tail is still ringing, up to 5 minutes).
-- **Interrupting an in-flight crossfade** with a brand new transition isn't
-  implemented; a new request is queued and takes effect once the current
-  crossfade finishes.
+- **An in-flight crossfade can't be interrupted.** A new transition is queued
+  and takes effect once the current crossfade finishes (`docs/language.md` §7.3).
 - **`fx.reverb` / `fx.chorus`** are compact from-scratch implementations
   (a 4-comb + 2-allpass Schroeder-style reverb; a single modulated delay line
   for chorus), not tuned against a reference implementation.
